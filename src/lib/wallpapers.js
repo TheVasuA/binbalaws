@@ -44,3 +44,45 @@ export const WALLPAPERS = RAW.map((w) => ({
 }));
 
 export const WALLPAPER_NONE = 'none';
+
+/**
+ * Fetch a fresh batch of 24 wallpapers from Picsum Photos, excluding any
+ * previously shown IDs. Falls back to seeded Picsum URLs if the list API
+ * is unreachable.
+ */
+export async function rollNewWallpapers(excludeIds = []) {
+  const excluded = new Set(excludeIds);
+  const page = Math.floor(Math.random() * 35) + 1;
+
+  try {
+    const res = await fetch(`https://picsum.photos/v2/list?page=${page}&limit=30`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const items = await res.json();
+    if (!Array.isArray(items) || items.length === 0) throw new Error('Empty list');
+
+    const fresh = items
+      .filter((item) => item?.id != null && !excluded.has(`pic-${item.id}`))
+      .slice(0, 24)
+      .map((item) => ({
+        id: `pic-${item.id}`,
+        cat: item.author ? item.author.split(' ').slice(0, 2).join(' ') : 'Photo',
+        url: FULL(item.id),
+        thumb: THUMB(item.id),
+      }));
+
+    if (fresh.length > 0) return fresh;
+  } catch {
+    // Fall back to unique seeded Picsum URLs below
+  }
+
+  const seedBase = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  return Array.from({ length: 24 }, (_, idx) => {
+    const seed = `${seedBase}-${idx}`;
+    return {
+      id: `seed-${seed}`,
+      cat: 'Random',
+      url: `https://picsum.photos/seed/${seed}/1920/1080`,
+      thumb: `https://picsum.photos/seed/${seed}/240/135`,
+    };
+  });
+}

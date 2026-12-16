@@ -3,6 +3,7 @@
 import { useCallback, useEffect } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { DEFAULT_SETTINGS, fetchSettings, saveSettingsThunk } from '@/store/slices/settingsSlice';
+import { setAlarmMuted } from '@/lib/notify';
 
 export { DEFAULT_SETTINGS };
 
@@ -28,6 +29,10 @@ export function usePortfolioSettings() {
   useEffect(() => {
     if (!loaded) dispatch(fetchSettings());
   }, [dispatch, loaded]);
+
+  useEffect(() => {
+    if (loaded) setAlarmMuted(Number(settings?.alarmMuted) === 1);
+  }, [loaded, settings?.alarmMuted]);
 
   const save = useCallback(async (next) => {
     const res = await dispatch(saveSettingsThunk(next));

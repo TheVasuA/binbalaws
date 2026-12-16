@@ -36,6 +36,7 @@ const DEFAULTS = {
   continuousAlarmEnabled: 1,  // 1 = sound the repeating 15-min alarm on alerts
   continuousAlarmMinutes: 15, // how long the repeating alarm sounds (minutes)
   alarmTone: 'classic',       // selected alarm tone id (string, see ALARM_TONES)
+  alarmMuted: 0,              // 1 = mute all alarm & beep sounds globally
 };
 
 // Keys whose values are strings (not coerced to Number on save).

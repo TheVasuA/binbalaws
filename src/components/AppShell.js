@@ -73,7 +73,7 @@ export default function AppShell({ children, progressData }) {
   };
 
   const goalTarget = Number(settings?.goalTarget) || 25000;
-  const pageInfo = PAGE_TITLES[pathname] || { title: 'BinDash', subtitle: 'Personal Binance Futures Dashboard' };
+  const pageInfo = PAGE_TITLES[pathname] || { title: 'Bala', subtitle: 'Personal Binance Futures Dashboard' };
   const isTestnet = process.env.NEXT_PUBLIC_BINANCE_TESTNET === 'true';
 
   const renderNavLinks = (isMobile = false) => (
@@ -129,7 +129,7 @@ export default function AppShell({ children, progressData }) {
             </div>
             {!collapsed && (
               <div className="min-w-0">
-                <p className="text-sm font-bold text-white leading-tight truncate">BinDash</p>
+                <p className="text-sm font-bold text-white leading-tight truncate">Bala</p>
                 <p className="text-[11px] text-cyan-400 font-semibold leading-tight truncate">
                   Goal ${goalTarget.toLocaleString()}
                 </p>
@@ -324,7 +324,7 @@ export default function AppShell({ children, progressData }) {
               </svg>
             </div>
             <div>
-              <p className="text-sm font-bold text-white leading-tight">BinDash</p>
+              <p className="text-sm font-bold text-white leading-tight">Bala</p>
               <p className="text-[11px] text-cyan-400 font-semibold leading-tight">
                 Goal ${goalTarget.toLocaleString()}
               </p>

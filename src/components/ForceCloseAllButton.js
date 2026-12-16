@@ -5,11 +5,11 @@ import { useNotify } from '@/lib/notify';
 
 /**
  * Close-all button. Two modes:
- *  - default: "Force Close All" — closes positions EXCEPT leverage >= 20x.
- *  - zero:    "Zero Order Close" — closes EVERYTHING, including 20x+.
+ *  - default: "Force Close All" — closes positions EXCEPT leverage >= 5x.
+ *  - zero:    "Zero Order Close" — closes EVERYTHING, including 5x+.
  *
  * Props:
- *  - zero?: boolean        → include huge (20x+) positions, "close everything"
+ *  - zero?: boolean        → include huge (5x+) positions, "close everything"
  *  - onDone?: () => void   → called after a successful close (refresh / close menu)
  *  - className?: string
  *  - compact?: boolean     → smaller styling for the side menu
@@ -20,8 +20,8 @@ export default function ForceCloseAllButton({ zero = false, onDone, className = 
 
   const label = zero ? '🧨 Zero Order Close' : '⛔ Force Close All';
   const confirmMsg = zero
-    ? 'ZERO ORDER CLOSE — close EVERYTHING, including 20x+ positions?\n\nThis exits every open position with no exceptions.'
-    : 'Force close ALL open positions?\n\nPositions at 20x or higher leverage are NOT closed (huge-order exception).';
+    ? 'ZERO ORDER CLOSE — close EVERYTHING, including 5x+ positions?\n\nThis exits every open position with no exceptions.'
+    : 'Force close ALL open positions?\n\nPositions at 5x or higher leverage are NOT closed (5x+ exception).';
 
   const handleClick = async () => {
     if (busy) return;
@@ -41,7 +41,7 @@ export default function ForceCloseAllButton({ zero = false, onDone, className = 
         level: failed > 0 ? 'warning' : 'success',
         beep: true,
         title: zero ? 'Zero Order Close' : 'Force Close All',
-        message: `Closed ${closed}${zero ? '' : ` · skipped ${skipped} (20x+)`}${failed ? ` · failed ${failed}` : ''}`.trim(),
+        message: `Closed ${closed}${zero ? '' : ` · skipped ${skipped} (5x+)`}${failed ? ` · failed ${failed}` : ''}`.trim(),
       });
       if (onDone) onDone();
     } catch (err) {
@@ -63,7 +63,7 @@ export default function ForceCloseAllButton({ zero = false, onDone, className = 
       onClick={handleClick}
       disabled={busy}
       className={`${base} ${color} disabled:opacity-50 text-white transition-colors ${className}`}
-      title={zero ? 'Close everything, including 20x+' : 'Close all open positions (except 20x+)'}
+      title={zero ? 'Close everything, including 5x+' : 'Close all open positions (except 5x+)'}
     >
       {busy ? 'Closing…' : label}
     </button>

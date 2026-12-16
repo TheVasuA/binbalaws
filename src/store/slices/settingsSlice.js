@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS = {
   continuousAlarmEnabled: 1,
   continuousAlarmMinutes: 15,
   alarmTone: 'classic',
+  alarmMuted: 0,
 };
 
 function getSettingsToken() {

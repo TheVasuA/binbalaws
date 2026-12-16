@@ -227,6 +227,20 @@ export async function GET(request) {
     const { searchParams } = new URL(request.url);
     const type = searchParams.get('type') || 'positions';
 
+    if (type === 'banStatus') {
+      const banUntil = await getBanUntilMs();
+      const now = Date.now();
+      const remainingMs = banUntil > now ? banUntil - now : 0;
+      return NextResponse.json({
+        success: true,
+        data: {
+          banned: remainingMs > 0,
+          banUntil: remainingMs > 0 ? banUntil : 0,
+          remainingMs,
+        },
+      });
+    }
+
     if (!process.env.BINANCE_API_KEY || !process.env.BINANCE_API_SECRET) {
       return NextResponse.json({
         error: 'API keys not configured',

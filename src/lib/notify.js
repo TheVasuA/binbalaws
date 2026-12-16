@@ -20,6 +20,28 @@ let _stopTimer = null;    // setTimeout handle that ends the whole alarm
 let _alarmActive = false; // true while the alarm is sounding
 const _alarmListeners = new Set(); // UI subscribers notified on alarm start/stop
 let _selectedTone = 'classic'; // current alarm tone id (set from settings)
+let _alarmMuted = false;       // global mute flag synced from settings
+
+export function isAlarmMuted() {
+  if (_alarmMuted) return true;
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem('alarmMuted') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setAlarmMuted(muted) {
+  _alarmMuted = Boolean(muted);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('alarmMuted', _alarmMuted ? '1' : '0');
+    }
+  } catch { /* ignore */ }
+  if (_alarmMuted) {
+    stopAlarmLoop();
+  }
+}
 
 // Notify UI subscribers whenever the alarm turns on/off.
 function emitAlarmActive(v) {
@@ -105,6 +127,7 @@ export function previewAlarmTone(toneId) {
 
 // A single beep burst (used by notify beep:true) — plays the current tone once.
 function playBeep() {
+  if (isAlarmMuted()) return;
   playTone(_selectedTone);
 }
 
@@ -127,7 +150,7 @@ function installAudioUnlock() {
 // refreshes the duration without restarting. Pass { toneId } to override the
 // currently selected tone for this alarm.
 function startAlarmLoop({ durationMs = 15 * 60 * 1000, everyMs = 3000, toneId } = {}) {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || isAlarmMuted()) return;
   const tone = toneId || _selectedTone;
 
   // (Re)schedule the overall stop time.

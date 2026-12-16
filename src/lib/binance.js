@@ -1420,12 +1420,11 @@ export async function closePosition(symbol, side, quantity, limitPrice = null) {
 }
 
 // Close ALL open futures positions with market orders.
-// By default, positions with leverage >= 20x are treated as "huge" orders and
-// are NOT closed (they bypass the discipline controls), matching the circuit
-// breaker's 20x exception.
-// Pass { includeHuge: true } to close EVERYTHING including 20x+ ("zero order").
+// By default, positions with leverage >= 5x are treated as "huge" orders and
+// are NOT closed.
+// Pass { includeHuge: true } to close EVERYTHING including 5x+ ("zero order").
 export async function closeAllPositions({ includeHuge = false } = {}) {
-  const HUGE_ORDER_LEVERAGE = 20;
+  const HUGE_ORDER_LEVERAGE = 5;
   const positions = await getFuturesPositions();
 
   const results = [];
