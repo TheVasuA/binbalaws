@@ -3,6 +3,7 @@
 import { useMemo } from 'react';
 import { useSelector } from 'react-redux';
 import AppShell from '@/components/AppShell';
+import SiteAuthGate from '@/components/SiteAuthGate';
 import StoreProvider from '@/components/StoreProvider';
 import { NotificationProvider } from '@/lib/notify';
 import { useWallpaper } from '@/lib/theme';
@@ -72,8 +73,10 @@ function DashboardShell({ children }) {
 
 export default function DashboardLayout({ children }) {
   return (
-    <StoreProvider>
-      <DashboardShell>{children}</DashboardShell>
-    </StoreProvider>
+    <SiteAuthGate>
+      <StoreProvider>
+        <DashboardShell>{children}</DashboardShell>
+      </StoreProvider>
+    </SiteAuthGate>
   );
 }

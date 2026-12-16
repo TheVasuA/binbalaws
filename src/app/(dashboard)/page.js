@@ -15,7 +15,7 @@ import PositionCharts from '@/components/PositionCharts';
 export default function FuturesPage() {
   const [displayError, setDisplayError] = useState(null);
 
-  // ── REST: Fetches every 2s + WebSocket for live prices ────────────────────
+  // ── Live prices for open position coins only + 5m snapshot / 60s fallback ──
   const {
     account: futuresAccount,
     positions: futuresPositions,
@@ -297,7 +297,10 @@ export default function FuturesPage() {
 
   // Live price feed connection lost / restored.
   useEffect(() => {
-    if (!loaded) return;
+    if (!loaded || openPositionCount === 0) {
+      notifiedRef.current.wsDown = false;
+      return;
+    }
     if (!wsConnected && !notifiedRef.current.wsDown) {
       notifiedRef.current.wsDown = true;
       notify({
@@ -311,7 +314,7 @@ export default function FuturesPage() {
       notify({ level: 'success', title: 'Live feed reconnected' });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wsConnected, loaded]);
+  }, [wsConnected, loaded, openPositionCount]);
 
   const futuresRiskMetrics = useMemo(
     () => calculateFuturesRiskMetrics(futuresPositions, futuresAccount),
@@ -538,7 +541,11 @@ export default function FuturesPage() {
       <footer className="text-center text-gray-500 text-xs py-4">
         Personal Binance Futures Dashboard ·{' '}
         <span className={wsConnected ? 'text-green-400' : 'text-gray-500'}>
-          {wsConnected ? '● Live WebSocket' : '○ Connecting...'}
+          {openPositionCount === 0
+            ? '○ No open positions'
+            : wsConnected
+              ? '● Live (2s REST)'
+              : '○ Connecting...'}
         </span>
       </footer>
     </div>

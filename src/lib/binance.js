@@ -753,7 +753,7 @@ export async function getFuturesTopGainers({ limit = 60, minQuoteVolume = 20_000
 // Both are tradable through the same fapi order endpoints, so we return both
 // and tag each with a `category` the UI can group by.
 const TRADIFI_COMMODITY_BASES = new Set([
-  'XAU', 'XAG', 'XPT', 'XPD', 'CL', 'NATGAS', 'COPPER', 'GDX', 'XLE', 'URNM', 'XBI',
+  'XAU', 'XAG', 'XPT', 'XPD', 'CL', 'BZ', 'NATGAS', 'COPPER', 'GDX', 'XLE', 'URNM', 'XBI',
 ]);
 
 function categorizeSymbol(s) {
@@ -789,6 +789,103 @@ export async function getFuturesSymbols() {
   } catch (error) {
     console.error('Error fetching futures symbols:', error.message);
     throw error;
+  }
+}
+
+/**
+ * Fetch top crypto market caps from CoinGecko (ordered largest to smallest).
+ * Returns a map of uppercase ticker -> { rank, marketCap }.
+ */
+export async function getCryptoMarketCaps() {
+  try {
+    const res = await fetch(
+      'https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=250&page=1&sparkline=false',
+      { signal: AbortSignal.timeout(8000) },
+    );
+    if (!res.ok) {
+      throw new Error(`CoinGecko responded with ${res.status}`);
+    }
+    const coins = await res.json();
+    const map = {};
+    if (!Array.isArray(coins)) return map;
+
+    for (const coin of coins) {
+      const sym = String(coin?.symbol || '').trim().toUpperCase();
+      const cap = Number(coin?.market_cap);
+      const rank = Number(coin?.market_cap_rank);
+      if (!sym || !Number.isFinite(cap) || cap <= 0) continue;
+      // Keep the highest market cap if multiple tokens share a ticker
+      if (!map[sym] || cap > map[sym].marketCap) {
+        map[sym] = {
+          rank: Number.isFinite(rank) ? rank : null,
+          marketCap: cap,
+        };
+      }
+    }
+    return map;
+  } catch (error) {
+    console.warn('Failed to fetch CoinGecko market caps:', error.message);
+    return {};
+  }
+}
+
+/**
+ * Fetch 24hr ticker snapshot for all Binance Futures symbols.
+ * Returns a map of symbol -> { lastPrice, change24hPercent, quoteVolume }.
+ */
+export async function getFutures24hrTickersMap() {
+  const data = await futuresPublicRequest('/fapi/v1/ticker/24hr');
+  const list = Array.isArray(data) ? data : [];
+  const map = {};
+  for (const t of list) {
+    if (!t?.symbol) continue;
+    const lastPrice = parseFloat(t.lastPrice);
+    const change24hPercent = parseFloat(t.priceChangePercent);
+    const quoteVolume = parseFloat(t.quoteVolume);
+    map[t.symbol] = {
+      lastPrice: Number.isFinite(lastPrice) ? lastPrice : null,
+      change24hPercent: Number.isFinite(change24hPercent) ? Number(change24hPercent.toFixed(2)) : null,
+      quoteVolume: Number.isFinite(quoteVolume) ? quoteVolume : 0,
+    };
+  }
+  return map;
+}
+
+/**
+ * Fetch US stock market caps from TradingView scanner (ordered largest to smallest).
+ * Returns a map of uppercase ticker -> { marketCap }.
+ */
+export async function getStockMarketCaps() {
+  try {
+    const res = await fetch('https://scanner.tradingview.com/america/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filter: [{ left: 'market_cap_basic', operation: 'nempty' }],
+        columns: ['name', 'market_cap_basic'],
+        sort: { sortBy: 'market_cap_basic', sortOrder: 'desc' },
+        range: [0, 2000],
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      throw new Error(`TradingView scanner responded with ${res.status}`);
+    }
+    const json = await res.json();
+    const map = {};
+    const rows = Array.isArray(json?.data) ? json.data : [];
+    for (const row of rows) {
+      const sym = String(row?.d?.[0] || '').trim().toUpperCase();
+      const cap = Number(row?.d?.[1]);
+      if (!sym || !Number.isFinite(cap) || cap <= 0) continue;
+      if (!map[sym] || cap > map[sym].marketCap) {
+        map[sym] = { marketCap: cap };
+      }
+    }
+    return map;
+  } catch (error) {
+    console.warn('Failed to fetch US stock market caps:', error.message);
+    return {};
   }
 }
 
@@ -1277,6 +1374,32 @@ export async function getFuturesMarkPrices() {
     console.error('Error fetching futures mark prices:', error.message);
     throw error;
   }
+}
+
+// Fast mark-price lookup for a specific list of open position symbols.
+// Uses weight 1 when 1 symbol is open, or weight 10 for 2+ symbols.
+export async function getFuturesMarkPricesForSymbols(symbols) {
+  const requested = (Array.isArray(symbols) ? symbols : [])
+    .map((s) => String(s || '').trim().toUpperCase())
+    .filter(Boolean);
+  const priceMap = {};
+  if (requested.length === 0) return priceMap;
+
+  const data = await futuresPublicRequest(
+    '/fapi/v1/premiumIndex',
+    requested.length === 1 ? { symbol: requested[0] } : {},
+  );
+  const list = Array.isArray(data) ? data : [data];
+  const wanted = new Set(requested);
+  for (const item of list) {
+    if (item?.symbol && wanted.has(item.symbol)) {
+      const markPrice = parseFloat(item.markPrice);
+      if (Number.isFinite(markPrice)) {
+        priceMap[item.symbol] = { price: markPrice };
+      }
+    }
+  }
+  return priceMap;
 }
 
 // Get futures income history (PnL history)

@@ -1,14 +1,15 @@
 import { NextResponse } from 'next/server';
 import {
   getAuth,
+  verifyUsername,
   verifyPassword,
   setNewPassword,
   issueSession,
+  verifySession,
   revokeSession,
 } from '@/lib/settings-auth';
 
-// GET — reports whether a lock password exists (and seeds the default on first
-// access). Never returns the hash.
+// GET — reports whether auth is configured (and seeds the default on first access).
 export async function GET() {
   try {
     await getAuth();
@@ -20,9 +21,10 @@ export async function GET() {
 }
 
 // POST actions:
-//   verify { password }            → { success, token }   (issues a session token)
-//   change { currentPassword, newPassword } → { success, token } (re-issues token)
-//   logout { token }                → { success }          (revokes the session)
+//   verify { username, password, expiresAt? } → { success, token, expiresAt }
+//   check  { token }                          → { success, valid }
+//   change { currentPassword, newPassword, expiresAt? } → { success, token, expiresAt }
+//   logout { token }                          → { success }
 export async function POST(request) {
   try {
     const body = await request.json();
@@ -30,11 +32,19 @@ export async function POST(request) {
 
     if (action === 'verify') {
       const rec = await getAuth();
-      if (!verifyPassword(body.password, rec)) {
-        return NextResponse.json({ success: false, error: 'Wrong password' }, { status: 401 });
+      if (body.username !== undefined && !verifyUsername(body.username, rec)) {
+        return NextResponse.json({ success: false, error: 'Invalid username or password' }, { status: 401 });
       }
-      const token = await issueSession();
-      return NextResponse.json({ success: true, token });
+      if (!verifyPassword(body.password, rec)) {
+        return NextResponse.json({ success: false, error: 'Invalid username or password' }, { status: 401 });
+      }
+      const { token, expiresAt } = await issueSession(body.expiresAt);
+      return NextResponse.json({ success: true, token, expiresAt });
+    }
+
+    if (action === 'check') {
+      const valid = await verifySession(body?.token);
+      return NextResponse.json({ success: true, valid });
     }
 
     if (action === 'change') {
@@ -47,9 +57,8 @@ export async function POST(request) {
         return NextResponse.json({ success: false, error: 'New password must be at least 4 characters' }, { status: 400 });
       }
       await setNewPassword(newPassword);
-      // Re-issue a session so the user stays unlocked after changing the password.
-      const token = await issueSession();
-      return NextResponse.json({ success: true, token });
+      const { token, expiresAt } = await issueSession(body.expiresAt);
+      return NextResponse.json({ success: true, token, expiresAt });
     }
 
     if (action === 'logout') {

@@ -4,6 +4,9 @@ import {
   getFuturesPositions,
   getFuturesOpenOrders,
   getFuturesSymbols,
+  getCryptoMarketCaps,
+  getStockMarketCaps,
+  getFutures24hrTickersMap,
   getFuturesPositive3dShortlist,
   getFuturesRsi1hScan,
   getFuturesTopGainers,
@@ -254,6 +257,13 @@ export async function GET(request) {
     } else if (type === 'symbols') {
       // Symbols rarely change — cache 1 hour.
       data = await cachedFetch('symbols', 3600, () => getFuturesSymbols());
+    } else if (type === 'marketoverview') {
+      const [marketCaps, stockMarketCaps, tickers] = await Promise.all([
+        cachedFetch('coingecko_mcap', 3600, () => getCryptoMarketCaps()),
+        cachedFetch('stock_mcap', 3600, () => getStockMarketCaps()),
+        cachedFetch('tickers24hr', 60, () => getFutures24hrTickersMap()),
+      ]);
+      data = { marketCaps, stockMarketCaps, tickers };
     } else if (type === 'shortlist3d') {
       const limit = parseInt(searchParams.get('limit') || '40', 10);
       data = await cachedFetch(`shortlist3d:${limit}`, 300, () => getFuturesPositive3dShortlist(limit));

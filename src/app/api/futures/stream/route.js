@@ -218,17 +218,25 @@ export async function GET(request) {
         }
       };
 
+      const lastSent = Object.create(null);
+
       const pushPrices = () => {
         if (closed) return;
         const out = {};
         if (wanted) {
           for (const sym of wanted) {
             const p = state.prices[sym];
-            if (Number.isFinite(p)) out[sym] = p;
+            if (Number.isFinite(p) && lastSent[sym] !== p) {
+              lastSent[sym] = p;
+              out[sym] = p;
+            }
           }
         } else {
           for (const [sym, p] of Object.entries(state.prices)) {
-            if (Number.isFinite(p)) out[sym] = p;
+            if (Number.isFinite(p) && lastSent[sym] !== p) {
+              lastSent[sym] = p;
+              out[sym] = p;
+            }
           }
         }
         if (Object.keys(out).length) send(out);

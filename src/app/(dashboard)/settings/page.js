@@ -28,7 +28,10 @@ export default function SettingsPage() {
 
   const [unlocked, setUnlocked] = useState(() => {
     try {
-      return sessionStorage.getItem('settingsUnlocked') === '1';
+      return (
+        sessionStorage.getItem('settingsUnlocked') === '1' ||
+        !!localStorage.getItem('site_auth_session')
+      );
     } catch {
       return false;
     }
@@ -114,9 +117,14 @@ export default function SettingsPage() {
   const handleLock = () => {
     setUnlocked(false);
     try {
-      const token = sessionStorage.getItem('settingsToken');
+      let token = sessionStorage.getItem('settingsToken');
+      if (!token) {
+        const raw = localStorage.getItem('site_auth_session');
+        token = raw ? JSON.parse(raw)?.token : '';
+      }
       sessionStorage.removeItem('settingsUnlocked');
       sessionStorage.removeItem('settingsToken');
+      localStorage.removeItem('site_auth_session');
       if (token) {
         fetch('/api/settings-auth', {
           method: 'POST',
@@ -124,6 +132,7 @@ export default function SettingsPage() {
           body: JSON.stringify({ action: 'logout', token }),
         }).catch(() => {});
       }
+      window.dispatchEvent(new Event('site-auth-logout'));
     } catch {}
     setActiveSection('overview');
   };

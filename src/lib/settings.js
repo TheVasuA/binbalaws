@@ -11,7 +11,14 @@ export { DEFAULT_SETTINGS };
 // token is issued by /api/settings-auth on verify and stashed in sessionStorage
 // (per browser session) by the Settings page on unlock.
 function getSettingsToken() {
-  try { return sessionStorage.getItem('settingsToken') || ''; } catch { return ''; }
+  try {
+    const t = sessionStorage.getItem('settingsToken');
+    if (t) return t;
+    const raw = localStorage.getItem('site_auth_session');
+    return raw ? JSON.parse(raw)?.token || '' : '';
+  } catch {
+    return '';
+  }
 }
 
 /**

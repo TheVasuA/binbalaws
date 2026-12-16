@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFetch, formatCurrency } from '@/lib/utils';
-import { TRADIFI_NAMES } from '@/lib/tradfi';
+import { TRADIFI_NAMES, TRADIFI_COMMODITY_NAMES } from '@/lib/tradfi';
 import { useNotify } from '@/lib/notify';
 import { usePortfolioSettings } from '@/lib/settings';
 import FuturesPositions from '@/components/FuturesPositions';
@@ -56,7 +56,14 @@ function TradingViewChart({ symbol, interval }) {
       hide_legend: false,
       withdateranges: true,
       save_image: false,
-      hide_volume: false,
+      hide_volume: true,
+      studies: [
+        { id: 'MAExp@tv-basicstudies', inputs: { length: 21 } },
+        { id: 'MAExp@tv-basicstudies', inputs: { length: 50 } },
+        { id: 'MAExp@tv-basicstudies', inputs: { length: 100 } },
+        'STD;MACD',
+        'STD;Stochastic_RSI',
+      ],
       support_host: 'https://www.tradingview.com',
     });
     el.appendChild(script);
@@ -188,11 +195,10 @@ function buildCompoundMilestoneSummary({
   };
 }
 
-function getRsiBadgeStyle(rsi) {
-  if (!Number.isFinite(rsi)) return 'bg-[#2B3139] text-[#848E9C]';
-  if (rsi < 30) return 'bg-[#0ECB81]/15 text-[#0ECB81] border border-[#0ECB81]/30';
-  if (rsi > 70) return 'bg-[#F6465D]/15 text-[#F6465D] border border-[#F6465D]/30';
-  return 'bg-[#F0B90B]/10 text-[#F0B90B] border border-[#F0B90B]/25';
+function normalizeCryptoBase(baseAsset) {
+  return String(baseAsset || '')
+    .toUpperCase()
+    .replace(/^(1000000|1000|100)/, '');
 }
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
@@ -200,7 +206,7 @@ export default function NewOrderPage() {
   // Market & coin selection state
   const [search, setSearch] = useState('');
   const [assetClass, setAssetClass] = useState('crypto'); // 'crypto' | 'stocks' | 'commodities'
-  const [coinsTab, setCoinsTab] = useState('threeDay'); // 'threeDay' | 'rsiBelow30' | 'rsiAbove70' | 'favorites'
+  const [coinsTab, setCoinsTab] = useState('all'); // 'all' | 'favorites'
   const [favorites, setFavorites] = useState([]);
   const [symbol, setSymbol] = useState('BTCUSDT');
   const [chartInterval, setChartInterval] = useState('60');
@@ -227,8 +233,6 @@ export default function NewOrderPage() {
   const [compoundData, setCompoundData] = useState({ startingBalance: null, completedTrades: [] });
   const [compoundLoading, setCompoundLoading] = useState(true);
   const [goalTarget, setGoalTarget] = useState(25000);
-  const [selectedRsi1h, setSelectedRsi1h] = useState(null);
-  const [selectedRsiLoading, setSelectedRsiLoading] = useState(false);
   const [runningTab, setRunningTab] = useState('positions'); // 'positions' | 'orders'
 
   const { settings } = usePortfolioSettings();
@@ -239,19 +243,55 @@ export default function NewOrderPage() {
   const orderAlertBeep = Number(settings?.orderAlertBeep) === 1;
   const maxOpenOrders = Number(settings?.maxOpenOrders) || 5;
 
-  // Hydrate URL ?symbol= and localStorage favorites
+  // Hydrate URL ?symbol=, localStorage favorites, and sync with database
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const s = params.get('symbol');
     if (s) setSymbol(s.toUpperCase());
 
+    let localFavs = [];
     try {
       const savedFavs = JSON.parse(localStorage.getItem('bindash_fav_symbols') || '[]');
-      if (Array.isArray(savedFavs)) setFavorites(savedFavs);
+      if (Array.isArray(savedFavs)) {
+        localFavs = savedFavs;
+        setFavorites(savedFavs);
+      }
     } catch {
       // ignore storage errors
     }
+
+    let cancelled = false;
+    const syncFavorites = async () => {
+      try {
+        const res = await fetch('/api/favorites');
+        if (!res.ok) return;
+        const json = await res.json();
+        if (cancelled || !json?.success) return;
+
+        if (json.exists && Array.isArray(json.favorites)) {
+          setFavorites(json.favorites);
+          try {
+            localStorage.setItem('bindash_fav_symbols', JSON.stringify(json.favorites));
+          } catch {
+            // ignore storage errors
+          }
+        } else if (!json.exists && localFavs.length > 0) {
+          await fetch('/api/favorites', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ favorites: localFavs }),
+          });
+        }
+      } catch {
+        // ignore network/db errors and keep localStorage copy
+      }
+    };
+    syncFavorites();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const toggleFavorite = useCallback((sym, e) => {
@@ -263,6 +303,13 @@ export default function NewOrderPage() {
       } catch {
         // ignore storage errors
       }
+      fetch('/api/favorites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ favorites: next }),
+      }).catch(() => {
+        // ignore network/db errors; localStorage already updated
+      });
       return next;
     });
   }, []);
@@ -275,16 +322,10 @@ export default function NewOrderPage() {
   } = useFetch('/api/futures?type=symbols');
 
   const {
-    data: shortlistData,
-    loading: shortlistLoading,
-    refetch: refetchShortlist,
-  } = useFetch('/api/futures?type=shortlist3d&limit=200', { refreshInterval: REFRESH_INTERVAL_MS });
-
-  const {
-    data: rsiScanData,
-    loading: rsiScanLoading,
-    refetch: refetchRsiScan,
-  } = useFetch('/api/futures?type=rsi1hscan&scanLimit=280', { refreshInterval: REFRESH_INTERVAL_MS });
+    data: marketOverviewData,
+    loading: marketOverviewLoading,
+    refetch: refetchMarketOverview,
+  } = useFetch('/api/futures?type=marketoverview', { refreshInterval: 60 * 1000 });
 
   const {
     data: accountData,
@@ -307,25 +348,6 @@ export default function NewOrderPage() {
     loading: priceLoading,
     refetch: refetchPrice,
   } = useFetch(`/api/prices?symbols=${symbol || 'BTCUSDT'}`, { refreshInterval: PRICE_REFRESH_MS });
-
-  // Fetch 1h RSI for the currently selected symbol
-  const fetchSelectedRsi = useCallback(async (targetSym) => {
-    if (!targetSym) return;
-    try {
-      setSelectedRsiLoading(true);
-      const res = await fetch(`/api/rsi?symbol=${encodeURIComponent(targetSym)}&interval=1h`);
-      const json = await res.json();
-      setSelectedRsi1h(Number.isFinite(Number(json?.rsi)) ? Number(json.rsi) : null);
-    } catch {
-      setSelectedRsi1h(null);
-    } finally {
-      setSelectedRsiLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchSelectedRsi(symbol);
-  }, [symbol, fetchSelectedRsi]);
 
   // Load settings goalTarget
   useEffect(() => {
@@ -369,9 +391,9 @@ export default function NewOrderPage() {
 
   // ─── Derived Market Lists ───────────────────────────────────────────────────
   const symbols = useMemo(() => symbolsData || [], [symbolsData]);
-  const shortlist = useMemo(() => shortlistData || [], [shortlistData]);
-  const rsiBelow30Rows = useMemo(() => rsiScanData?.below30 || [], [rsiScanData]);
-  const rsiAbove70Rows = useMemo(() => rsiScanData?.above70 || [], [rsiScanData]);
+  const marketCaps = useMemo(() => marketOverviewData?.marketCaps || {}, [marketOverviewData]);
+  const stockMarketCaps = useMemo(() => marketOverviewData?.stockMarketCaps || {}, [marketOverviewData]);
+  const tickers24h = useMemo(() => marketOverviewData?.tickers || {}, [marketOverviewData]);
   const openPositionCount = positionsData?.positions?.length || 0;
 
   useEffect(() => {
@@ -387,31 +409,60 @@ export default function NewOrderPage() {
     [symbols, symbol],
   );
 
-  // Lookup maps for 3D rank, 3D change, and 1h RSI across all lists
-  const shortlistMap = useMemo(() => {
-    const map = new Map();
-    shortlist.forEach((item, index) => {
-      map.set(item.symbol, {
-        rank3d: index + 1,
-        change3dPercent: item.change3dPercent,
-        lastPrice: item.lastPrice,
-      });
-    });
-    return map;
-  }, [shortlist]);
-
-  const rsiMap = useMemo(() => {
-    const map = new Map();
-    rsiBelow30Rows.forEach((item) => map.set(item.symbol, item));
-    rsiAbove70Rows.forEach((item) => map.set(item.symbol, item));
-    return map;
-  }, [rsiBelow30Rows, rsiAbove70Rows]);
-
   const assetClassSymbols = useMemo(() => {
-    if (assetClass === 'stocks') return symbols.filter((s) => s.category === 'tradfi');
-    if (assetClass === 'commodities') return symbols.filter((s) => s.category === 'commodity');
-    return symbols.filter((s) => !s.category || s.category === 'crypto');
-  }, [assetClass, symbols]);
+    if (assetClass === 'stocks') {
+      return symbols
+        .filter((s) => s.category === 'tradfi')
+        .map((item) => {
+          const capInfo = stockMarketCaps[item.baseAsset] || null;
+          const ticker = tickers24h[item.symbol] || null;
+          return {
+            ...item,
+            marketCap: capInfo?.marketCap ?? 0,
+            quoteVolume: ticker?.quoteVolume ?? 0,
+          };
+        })
+        .sort((a, b) => {
+          if (b.marketCap !== a.marketCap) return b.marketCap - a.marketCap;
+          if (b.quoteVolume !== a.quoteVolume) return b.quoteVolume - a.quoteVolume;
+          return a.symbol.localeCompare(b.symbol);
+        });
+    }
+    if (assetClass === 'commodities') {
+      return symbols
+        .filter((s) => s.category === 'commodity')
+        .sort((a, b) => a.symbol.localeCompare(b.symbol));
+    }
+
+    // Crypto: all futures coins ordered from largest market cap to smallest.
+    // Deduplicate by normalized baseAsset (preferring USDT pairs) so BTCUSDT & BTCUSDC don't double-count.
+    const cryptoOnly = symbols.filter((s) => !s.category || s.category === 'crypto');
+    const byBase = new Map();
+    for (const s of cryptoOnly) {
+      const normBase = normalizeCryptoBase(s.baseAsset);
+      const existing = byBase.get(normBase);
+      if (!existing || (s.quoteAsset === 'USDT' && existing.quoteAsset !== 'USDT')) {
+        byBase.set(normBase, s);
+      }
+    }
+
+    return Array.from(byBase.values())
+      .map((item) => {
+        const normBase = normalizeCryptoBase(item.baseAsset);
+        const capInfo = marketCaps[normBase] || marketCaps[item.baseAsset] || null;
+        const ticker = tickers24h[item.symbol] || null;
+        return {
+          ...item,
+          marketCap: capInfo?.marketCap ?? 0,
+          quoteVolume: ticker?.quoteVolume ?? 0,
+        };
+      })
+      .sort((a, b) => {
+        if (b.marketCap !== a.marketCap) return b.marketCap - a.marketCap;
+        if (b.quoteVolume !== a.quoteVolume) return b.quoteVolume - a.quoteVolume;
+        return a.symbol.localeCompare(b.symbol);
+      });
+  }, [assetClass, symbols, marketCaps, stockMarketCaps, tickers24h]);
 
   const filteredSymbols = useMemo(() => {
     const keyword = search.trim().toUpperCase();
@@ -420,36 +471,29 @@ export default function NewOrderPage() {
       item.symbol.includes(keyword) ||
       item.baseAsset.includes(keyword) ||
       (TRADIFI_NAMES[item.baseAsset] || '').toUpperCase().includes(keyword) ||
+      (TRADIFI_COMMODITY_NAMES[item.baseAsset] || '').toUpperCase().includes(keyword) ||
       item.quoteAsset.includes(keyword)
     ));
   }, [search, assetClassSymbols]);
 
   const coinsListRows = useMemo(() => {
-    return filteredSymbols
-      .map((item) => {
-        const s3d = shortlistMap.get(item.symbol);
-        const rsiInfo = rsiMap.get(item.symbol);
-        return {
-          symbol: item.symbol,
-          baseAsset: item.baseAsset,
-          quoteAsset: item.quoteAsset,
-          category: item.category,
-          displayName: TRADIFI_NAMES[item.baseAsset] || null,
-          rank3d: s3d?.rank3d ?? null,
-          change3dPercent: s3d?.change3dPercent ?? null,
-          lastPrice: s3d?.lastPrice ?? rsiInfo?.lastPrice ?? null,
-          rsi1h: rsiInfo?.rsi1h ?? null,
-          change24hPercent: rsiInfo?.change24hPercent ?? null,
-        };
-      })
-      .sort((a, b) => {
-        if (assetClass !== 'crypto') return a.symbol.localeCompare(b.symbol);
-        const av = Number.isFinite(a.change3dPercent) ? a.change3dPercent : -Infinity;
-        const bv = Number.isFinite(b.change3dPercent) ? b.change3dPercent : -Infinity;
-        if (bv !== av) return bv - av;
-        return a.symbol.localeCompare(b.symbol);
-      });
-  }, [assetClass, filteredSymbols, shortlistMap, rsiMap]);
+    return filteredSymbols.map((item) => {
+      const ticker = tickers24h[item.symbol] || null;
+      const capRank = assetClass === 'crypto' || assetClass === 'stocks'
+        ? assetClassSymbols.findIndex((s) => s.symbol === item.symbol) + 1
+        : null;
+      return {
+        symbol: item.symbol,
+        baseAsset: item.baseAsset,
+        quoteAsset: item.quoteAsset,
+        category: item.category,
+        displayName: TRADIFI_COMMODITY_NAMES[item.baseAsset] || TRADIFI_NAMES[item.baseAsset] || null,
+        capRank: capRank && capRank > 0 ? capRank : null,
+        lastPrice: ticker?.lastPrice ?? null,
+        change24hPercent: ticker?.change24hPercent ?? null,
+      };
+    });
+  }, [assetClass, assetClassSymbols, filteredSymbols, tickers24h]);
 
   const activeCoinRows = useMemo(() => {
     if (coinsTab === 'favorites') {
@@ -460,55 +504,30 @@ export default function NewOrderPage() {
           !keyword ||
           s.symbol.includes(keyword) ||
           s.baseAsset.includes(keyword) ||
-          (TRADIFI_NAMES[s.baseAsset] || '').toUpperCase().includes(keyword)
+          (TRADIFI_NAMES[s.baseAsset] || '').toUpperCase().includes(keyword) ||
+          (TRADIFI_COMMODITY_NAMES[s.baseAsset] || '').toUpperCase().includes(keyword)
         ))
         .map((s) => {
-          const s3d = shortlistMap.get(s.symbol);
-          const rsiInfo = rsiMap.get(s.symbol);
+          const ticker = tickers24h[s.symbol] || null;
           return {
             symbol: s.symbol,
             baseAsset: s.baseAsset,
             quoteAsset: s.quoteAsset,
             category: s.category,
-            displayName: TRADIFI_NAMES[s.baseAsset] || null,
-            rank3d: s3d?.rank3d ?? null,
-            change3dPercent: s3d?.change3dPercent ?? null,
-            lastPrice: s3d?.lastPrice ?? rsiInfo?.lastPrice ?? null,
-            rsi1h: rsiInfo?.rsi1h ?? null,
-            change24hPercent: rsiInfo?.change24hPercent ?? null,
+            displayName: TRADIFI_COMMODITY_NAMES[s.baseAsset] || TRADIFI_NAMES[s.baseAsset] || null,
+            capRank: null,
+            lastPrice: ticker?.lastPrice ?? null,
+            change24hPercent: ticker?.change24hPercent ?? null,
           };
         });
     }
 
-    if (assetClass !== 'crypto' || coinsTab === 'threeDay') {
-      return coinsListRows;
-    }
+    return coinsListRows;
+  }, [coinsTab, coinsListRows, search, favorites, symbols, tickers24h]);
 
-    const sourceRows = coinsTab === 'rsiBelow30' ? rsiBelow30Rows : rsiAbove70Rows;
-    const keyword = search.trim().toUpperCase();
-    const filtered = keyword
-      ? sourceRows.filter((item) => (
-          item.symbol.includes(keyword) ||
-          item.baseAsset.includes(keyword) ||
-          item.quoteAsset.includes(keyword)
-        ))
-      : sourceRows;
-
-    return filtered.map((item) => {
-      const s3d = shortlistMap.get(item.symbol);
-      return {
-        ...item,
-        rank3d: s3d?.rank3d ?? null,
-        change3dPercent: s3d?.change3dPercent ?? null,
-      };
-    });
-  }, [assetClass, coinsTab, coinsListRows, rsiBelow30Rows, rsiAbove70Rows, search, favorites, symbols, shortlistMap, rsiMap]);
-
-  const coinsListLoading = (coinsTab === 'threeDay' || assetClass !== 'crypto')
-    ? (symbolsLoading || shortlistLoading)
-    : coinsTab === 'favorites'
-      ? symbolsLoading
-      : rsiScanLoading;
+  const coinsListLoading = coinsTab === 'favorites'
+    ? symbolsLoading
+    : (symbolsLoading || marketOverviewLoading);
 
   // ─── Selected Ticker & Price ────────────────────────────────────────────────
   const tickerInfo = priceData?.[symbol] || null;
@@ -517,7 +536,6 @@ export default function NewOrderPage() {
   const high24h = Number(tickerInfo?.high24h ?? tickerInfo?.highPrice);
   const low24h = Number(tickerInfo?.low24h ?? tickerInfo?.lowPrice);
   const quoteVol24h = Number(tickerInfo?.volume24h ?? tickerInfo?.quoteVolume);
-  const selected3d = shortlistMap.get(symbol);
   const pricePrecision = getSafePricePrecision(selectedSymbol);
 
   useEffect(() => {
@@ -855,14 +873,12 @@ export default function NewOrderPage() {
 
   const handleRefreshAll = () => {
     refetchSymbols();
-    refetchShortlist();
-    refetchRsiScan();
+    refetchMarketOverview();
     refetchAccount();
     refetchPositions();
     refetchOpenOrders();
     refetchPrice();
     fetchCompoundData(true);
-    fetchSelectedRsi(symbol);
   };
 
   const handleRefreshRunning = () => {
@@ -920,7 +936,7 @@ export default function NewOrderPage() {
                   )}
                 </div>
                 <p className="text-[11px] text-[#848E9C]">
-                  {TRADIFI_NAMES[selectedSymbol?.baseAsset] || `${selectedSymbol?.baseAsset || ''} / ${selectedSymbol?.quoteAsset || 'USDT'} Perpetual`}
+                  {TRADIFI_COMMODITY_NAMES[selectedSymbol?.baseAsset] || TRADIFI_NAMES[selectedSymbol?.baseAsset] || `${selectedSymbol?.baseAsset || ''} / ${selectedSymbol?.quoteAsset || 'USDT'} Perpetual`}
                 </p>
               </div>
             </div>
@@ -971,35 +987,6 @@ export default function NewOrderPage() {
                   {formatCompactVolume(quoteVol24h)}
                 </div>
               </div>
-              <div>
-                <div className="text-[10px] text-[#848E9C]">3D Rank / Chg</div>
-                <div className="font-medium tabular-nums flex items-center gap-1.5">
-                  {selected3d ? (
-                    <>
-                      <span className="text-[#F0B90B]">#{selected3d.rank3d}</span>
-                      <span className={selected3d.change3dPercent >= 0 ? 'text-[#0ECB81]' : 'text-[#F6465D]'}>
-                        {selected3d.change3dPercent >= 0 ? '+' : ''}{selected3d.change3dPercent}%
-                      </span>
-                    </>
-                  ) : (
-                    <span className="text-[#848E9C]">--</span>
-                  )}
-                </div>
-              </div>
-              <div>
-                <div className="text-[10px] text-[#848E9C]">1h RSI (14)</div>
-                <div>
-                  {selectedRsiLoading ? (
-                    <span className="text-[#848E9C]">...</span>
-                  ) : Number.isFinite(selectedRsi1h) ? (
-                    <span className={`inline-block px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums ${getRsiBadgeStyle(selectedRsi1h)}`}>
-                      {selectedRsi1h.toFixed(1)}
-                    </span>
-                  ) : (
-                    <span className="text-[#848E9C]">--</span>
-                  )}
-                </div>
-              </div>
             </div>
           </div>
 
@@ -1046,7 +1033,8 @@ export default function NewOrderPage() {
             <div className="flex items-center gap-1.5">
               {favorites.map((favSym) => {
                 const isActive = favSym === symbol;
-                const s3d = shortlistMap.get(favSym);
+                const favTicker = tickers24h[favSym];
+                const chg24 = favTicker?.change24hPercent;
                 return (
                   <div
                     key={favSym}
@@ -1063,11 +1051,11 @@ export default function NewOrderPage() {
                     }`}
                   >
                     <span>{favSym.replace('USDT', '')}</span>
-                    {Number.isFinite(s3d?.change3dPercent) && (
+                    {Number.isFinite(chg24) && (
                       <span className={`text-[10px] tabular-nums ${
-                        s3d.change3dPercent >= 0 ? 'text-[#0ECB81]' : 'text-[#F6465D]'
+                        chg24 >= 0 ? 'text-[#0ECB81]' : 'text-[#F6465D]'
                       }`}>
-                        {s3d.change3dPercent >= 0 ? '+' : ''}{s3d.change3dPercent}%
+                        {chg24 >= 0 ? '+' : ''}{chg24}%
                       </span>
                     )}
                     <button
@@ -1088,7 +1076,7 @@ export default function NewOrderPage() {
 
         {/* ── MAIN 3-COLUMN TERMINAL GRID ─────────────────────────────────────── */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-2">
-          {/* ── LEFT PANEL: FUTURES COINS LIST (3D RANK + 1H RSI + ALL) ──────── */}
+          {/* ── LEFT PANEL: MARKETS LIST (CRYPTO / US STOCKS / COMMODITIES) ── */}
           <aside className="xl:col-span-3 bg-[#161A1E] border border-[#2B3139] rounded-lg flex flex-col h-[540px] xl:h-[740px] overflow-hidden">
             {/* Asset Class Tabs */}
             <div className="px-2.5 pt-2.5 pb-2 border-b border-[#2B3139] flex items-center justify-between gap-1">
@@ -1101,12 +1089,7 @@ export default function NewOrderPage() {
                   <button
                     key={cls.id}
                     type="button"
-                    onClick={() => {
-                      setAssetClass(cls.id);
-                      if (cls.id !== 'crypto' && (coinsTab === 'rsiBelow30' || coinsTab === 'rsiAbove70')) {
-                        setCoinsTab('threeDay');
-                      }
-                    }}
+                    onClick={() => setAssetClass(cls.id)}
                     className={`flex-1 py-1 text-[11px] font-semibold rounded transition-colors cursor-pointer ${
                       assetClass === cls.id
                         ? 'bg-[#2B3139] text-[#F0B90B]'
@@ -1141,45 +1124,19 @@ export default function NewOrderPage() {
                 )}
               </div>
 
-              {/* Strategy Filter Tabs */}
+              {/* List Filter Tabs (All vs Favorites) */}
               <div className="mt-2 flex items-center gap-1 overflow-x-auto">
                 <button
                   type="button"
-                  onClick={() => setCoinsTab('threeDay')}
+                  onClick={() => setCoinsTab('all')}
                   className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                    coinsTab === 'threeDay'
+                    coinsTab === 'all'
                       ? 'bg-[#F0B90B]/15 text-[#F0B90B] border border-[#F0B90B]/30'
                       : 'text-[#848E9C] hover:text-white bg-[#0B0E11]'
                   }`}
                 >
-                  3D Rank ({assetClassSymbols.length})
+                  All ({assetClassSymbols.length})
                 </button>
-                {assetClass === 'crypto' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setCoinsTab('rsiBelow30')}
-                      className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                        coinsTab === 'rsiBelow30'
-                          ? 'bg-[#0ECB81]/15 text-[#0ECB81] border border-[#0ECB81]/30'
-                          : 'text-[#848E9C] hover:text-white bg-[#0B0E11]'
-                      }`}
-                    >
-                      1h RSI &lt;30 ({rsiBelow30Rows.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCoinsTab('rsiAbove70')}
-                      className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                        coinsTab === 'rsiAbove70'
-                          ? 'bg-[#F6465D]/15 text-[#F6465D] border border-[#F6465D]/30'
-                          : 'text-[#848E9C] hover:text-white bg-[#0B0E11]'
-                      }`}
-                    >
-                      1h RSI &gt;70 ({rsiAbove70Rows.length})
-                    </button>
-                  </>
-                )}
                 <button
                   type="button"
                   onClick={() => setCoinsTab('favorites')}
@@ -1196,11 +1153,9 @@ export default function NewOrderPage() {
 
             {/* Table Header */}
             <div className="grid grid-cols-12 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#848E9C] border-b border-[#2B3139] bg-[#161A1E]">
-              <div className="col-span-5">Pair / Rank</div>
+              <div className="col-span-5">Pair</div>
               <div className="col-span-3 text-right">Price</div>
-              <div className="col-span-4 text-right">
-                {coinsTab === 'rsiBelow30' || coinsTab === 'rsiAbove70' ? '1h RSI / 24h' : '3D % / RSI'}
-              </div>
+              <div className="col-span-4 text-right">24h %</div>
             </div>
 
             {/* Scrollable Coin Rows */}
@@ -1217,8 +1172,6 @@ export default function NewOrderPage() {
                 activeCoinRows.map((row) => {
                   const isSelected = row.symbol === symbol;
                   const isFav = favorites.includes(row.symbol);
-                  const has3d = Number.isFinite(row.change3dPercent);
-                  const hasRsi = Number.isFinite(row.rsi1h);
                   const has24h = Number.isFinite(row.change24hPercent);
 
                   return (
@@ -1236,7 +1189,7 @@ export default function NewOrderPage() {
                           : 'border-l-transparent hover:bg-[#1E2329]'
                       }`}
                     >
-                      {/* Pair + Star + 3D Rank */}
+                      {/* Pair + Star + Cap Rank / Name */}
                       <div className="col-span-5 flex items-center gap-1.5 min-w-0">
                         <button
                           type="button"
@@ -1256,8 +1209,12 @@ export default function NewOrderPage() {
                             <span className="text-[10px] text-[#848E9C]">/{row.quoteAsset}</span>
                           </div>
                           <div className="flex items-center gap-1 text-[10px] text-[#848E9C] truncate">
-                            {row.rank3d ? (
-                              <span className="text-[#F0B90B]/90 font-medium">3D #{row.rank3d}</span>
+                            {row.capRank && row.displayName ? (
+                              <span className="truncate">
+                                <span className="text-[#F0B90B]/90 font-medium">#{row.capRank}</span> · {row.displayName}
+                              </span>
+                            ) : row.capRank ? (
+                              <span className="text-[#F0B90B]/90 font-medium">#{row.capRank}</span>
                             ) : row.displayName ? (
                               <span className="truncate">{row.displayName}</span>
                             ) : (
@@ -1272,39 +1229,17 @@ export default function NewOrderPage() {
                         {row.lastPrice ? formatSmartPrice(row.lastPrice) : '--'}
                       </div>
 
-                      {/* 3D Change & 1h RSI */}
-                      <div className="col-span-4 text-right tabular-nums flex flex-col items-end gap-0.5">
-                        {coinsTab === 'rsiBelow30' || coinsTab === 'rsiAbove70' ? (
-                          <>
-                            <span className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${getRsiBadgeStyle(row.rsi1h)}`}>
-                              RSI {hasRsi ? row.rsi1h.toFixed(1) : '--'}
-                            </span>
-                            {has24h && (
-                              <span className={`text-[10px] ${row.change24hPercent >= 0 ? 'text-[#0ECB81]' : 'text-[#F6465D]'}`}>
-                                {row.change24hPercent >= 0 ? '+' : ''}{row.change24hPercent}%
-                              </span>
-                            )}
-                          </>
-                        ) : (
-                          <>
-                            <span className={`font-semibold ${
-                              !has3d
-                                ? 'text-[#5E6673]'
-                                : row.change3dPercent >= 0
-                                  ? 'text-[#0ECB81]'
-                                  : 'text-[#F6465D]'
-                            }`}>
-                              {has3d ? `${row.change3dPercent >= 0 ? '+' : ''}${row.change3dPercent}%` : '--'}
-                            </span>
-                            {hasRsi && (
-                              <span className={`text-[10px] ${
-                                row.rsi1h < 30 ? 'text-[#0ECB81]' : row.rsi1h > 70 ? 'text-[#F6465D]' : 'text-[#848E9C]'
-                              }`}>
-                                RSI {row.rsi1h.toFixed(1)}
-                              </span>
-                            )}
-                          </>
-                        )}
+                      {/* 24h Change */}
+                      <div className="col-span-4 text-right tabular-nums">
+                        <span className={`font-semibold ${
+                          !has24h
+                            ? 'text-[#5E6673]'
+                            : row.change24hPercent >= 0
+                              ? 'text-[#0ECB81]'
+                              : 'text-[#F6465D]'
+                        }`}>
+                          {has24h ? `${row.change24hPercent >= 0 ? '+' : ''}${row.change24hPercent}%` : '--'}
+                        </span>
                       </div>
                     </div>
                   );

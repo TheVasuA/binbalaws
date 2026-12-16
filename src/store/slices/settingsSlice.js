@@ -27,7 +27,14 @@ export const DEFAULT_SETTINGS = {
 };
 
 function getSettingsToken() {
-  try { return sessionStorage.getItem('settingsToken') || ''; } catch { return ''; }
+  try {
+    const t = sessionStorage.getItem('settingsToken');
+    if (t) return t;
+    const raw = localStorage.getItem('site_auth_session');
+    return raw ? JSON.parse(raw)?.token || '' : '';
+  } catch {
+    return '';
+  }
 }
 
 export const fetchSettings = createAsyncThunk(

@@ -16,8 +16,8 @@ import { useState, useEffect, useRef, useCallback } from 'react';
  * fetch is heavier).
  */
 
-const REST_REFRESH_MS = 20_000;      // 20s — positions + account + open orders fallback
-const BALANCE_REFRESH_MS = 30_000;   // 30s — balance/orders/dailyPnl safety poll
+const REST_REFRESH_MS = 5 * 60_000;  // 5m — positions + SL/TP algo orders snapshot
+const BALANCE_REFRESH_MS = 60_000;   // 60s — balance/orders/dailyPnl safety poll
 
 const WS_URL = process.env.NEXT_PUBLIC_BINANCE_TESTNET === 'true'
   ? 'wss://stream.binancefuture.com'
@@ -150,79 +150,55 @@ export function useBackendFuturesStream() {
     };
   })() : null;
 
-  // ─── Live prices via server SSE proxy (EventSource) ───────────────────────
-  // A direct browser→Binance WebSocket does not deliver data frames on some
-  // networks (proxy/firewall drops them), which freezes PnL. The server-side
-  // SSE proxy (/api/futures/stream) polls mark prices and pushes them over
-  // plain HTTP, which passes through reliably. Live PnL / portfolio value is
-  // computed here from entryPrice on every price update.
+  // ─── Live prices via 2s REST API poll for opened positions only ──────────
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (positions.length === 0) {
-      if (wsRef.current) {
-        wsRef.current.close();
-        wsRef.current = null;
-      }
       symbolsRef.current = '';
       setWsConnected(false);
       return;
     }
 
-    const symbols = [...new Set(positions.map(p => p.symbol.toLowerCase()))].sort();
-    const key = symbols.join(',');
-    if (key === symbolsRef.current && wsRef.current) {
-      return; // already streaming this symbol set
-    }
-    symbolsRef.current = key;
+    const symbols = [...new Set(positions.map(p => p.symbol.toUpperCase()))].sort();
+    symbolsRef.current = symbols.join(',');
+    const url = `/api/prices?symbols=${encodeURIComponent(symbols.join(','))}&mode=mark`;
+    let cancelled = false;
 
-    // Close any existing EventSource
-    if (wsRef.current) {
-      try { wsRef.current.close(); } catch {}
-      wsRef.current = null;
-    }
+    const pollPrices = async () => {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        if (cancelled || !json?.success || !json?.data) return;
 
-    const url = `/api/futures/stream?symbols=${encodeURIComponent(symbols.join(','))}`;
-    const es = new EventSource(url);
-    wsRef.current = es;
-
-    es.onopen = () => {
-      console.log('[PriceSSE] Connected:', symbols.length, 'symbols');
-      setWsConnected(true);
-    };
-
-    es.onmessage = (e) => {
-      let payload;
-      try { payload = JSON.parse(e.data); } catch { return; }
-      if (payload?.connected) { setWsConnected(true); return; }
-      if (payload?.error) return;
-
-      // payload = { SYMBOL: markPrice, ... }
-      setPositions(prev => {
-        let changed = false;
-        const next = prev.map(p => {
-          const price = payload[p.symbol];
-          if (!Number.isFinite(price)) return p;
-          if (Math.abs((p.markPrice || 0) - price) < 1e-9) return p;
-          changed = true;
-          return {
-            ...p,
-            markPrice: price,
-            unrealizedProfit: calcPnl(p.side, p.positionAmt, p.entryPrice, price),
-          };
+        setWsConnected(true);
+        const priceMap = json.data;
+        setPositions(prev => {
+          let changed = false;
+          const next = prev.map(p => {
+            const price = Number(priceMap[p.symbol]?.price);
+            if (!Number.isFinite(price) || price <= 0) return p;
+            if (Math.abs((p.markPrice || 0) - price) < 1e-9) return p;
+            changed = true;
+            return {
+              ...p,
+              markPrice: price,
+              unrealizedProfit: calcPnl(p.side, p.positionAmt, p.entryPrice, price),
+            };
+          });
+          return changed ? next : prev;
         });
-        return changed ? next : prev;
-      });
+      } catch {
+        if (!cancelled) setWsConnected(false);
+      }
     };
 
-    es.onerror = () => {
-      // EventSource auto-reconnects; just reflect status.
-      setWsConnected(false);
-    };
+    pollPrices();
+    const id = setInterval(pollPrices, 2000);
 
     return () => {
-      try { es.close(); } catch {}
-      if (wsRef.current === es) wsRef.current = null;
-      setWsConnected(false);
+      cancelled = true;
+      clearInterval(id);
     };
   }, [positions.map(p => p.symbol).sort().join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
 

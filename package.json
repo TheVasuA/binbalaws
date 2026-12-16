@@ -20,6 +20,7 @@
     "react-sparkline-svg": "^1.0.3",
     "react-sparklines": "^1.7.0",
     "recharts": "^3.7.0",
+    "ws": "^8.23.2",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {

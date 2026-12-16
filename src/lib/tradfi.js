@@ -106,6 +106,6 @@ export const TRADIFI_NAMES = {
 // Friendly names for Binance TradFi commodity base assets.
 export const TRADIFI_COMMODITY_NAMES = {
   XAU: 'Gold', XAG: 'Silver', XPT: 'Platinum', XPD: 'Palladium',
-  CL: 'Crude Oil (WTI)', NATGAS: 'Natural Gas', COPPER: 'Copper',
+  CL: 'Crude Oil (WTI)', BZ: 'Brent Crude Oil', NATGAS: 'Natural Gas', COPPER: 'Copper',
   GDX: 'Gold Miners ETF', XLE: 'Energy ETF', URNM: 'Uranium ETF', XBI: 'Biotech ETF',
 };
