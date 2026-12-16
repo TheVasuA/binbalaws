@@ -3,10 +3,9 @@
 import { useState } from 'react';
 import { getLocalNextSundayExpiryMs, saveSiteSession } from './SiteAuthGate';
 
-// Reusable "change password" form used both on the Settings lock screen and
-// in the Settings → Security section. Requires the CURRENT password to set a
-// new one. Calls /api/settings-auth { action: 'change' }.
-export default function ChangePasswordForm({ onChanged }) {
+// Reusable "change password" form used on the Settings lock screen and
+// in Settings → Security. Supports `scope = 'settings' | 'site'`.
+export default function ChangePasswordForm({ scope = 'settings', onChanged }) {
   const [cur, setCur] = useState('');
   const [next, setNext] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -37,17 +36,20 @@ export default function ChangePasswordForm({ onChanged }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'change',
+          scope,
           currentPassword: cur,
           newPassword: next,
-          expiresAt: getLocalNextSundayExpiryMs(),
+          ...(scope === 'site' ? { expiresAt: getLocalNextSundayExpiryMs() } : {}),
         }),
       });
       const j = await res.json();
       if (j?.success) {
-        // After a password change a fresh session token is issued — keep it so
-        // both the site session and settings writes stay active.
         if (j.token) {
-          saveSiteSession(j.token, j.expiresAt);
+          if (scope === 'site') {
+            saveSiteSession(j.token, j.expiresAt);
+          } else {
+            try { sessionStorage.setItem('settingsToken', j.token); } catch {}
+          }
         }
         setMsg('Password changed successfully.');
         setOk(true);

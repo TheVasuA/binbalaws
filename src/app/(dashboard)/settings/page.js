@@ -28,10 +28,7 @@ export default function SettingsPage() {
 
   const [unlocked, setUnlocked] = useState(() => {
     try {
-      return (
-        sessionStorage.getItem('settingsUnlocked') === '1' ||
-        !!localStorage.getItem('site_auth_session')
-      );
+      return sessionStorage.getItem('settingsUnlocked') === '1';
     } catch {
       return false;
     }
@@ -74,9 +71,9 @@ export default function SettingsPage() {
     return () => clearInterval(tickId);
   }, [banInfo.remainingMs]);
 
-  // Ensure default lock password is seeded server-side (no-op if already set).
+  // Ensure default Settings lock password is seeded server-side (no-op if already set).
   useEffect(() => {
-    fetch('/api/settings-auth').catch(() => {});
+    fetch('/api/settings-auth?scope=settings').catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -117,24 +114,34 @@ export default function SettingsPage() {
   const handleLock = () => {
     setUnlocked(false);
     try {
-      let token = sessionStorage.getItem('settingsToken');
-      if (!token) {
-        const raw = localStorage.getItem('site_auth_session');
-        token = raw ? JSON.parse(raw)?.token : '';
-      }
+      const token = sessionStorage.getItem('settingsToken');
       sessionStorage.removeItem('settingsUnlocked');
       sessionStorage.removeItem('settingsToken');
+      if (token) {
+        fetch('/api/settings-auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'logout', scope: 'settings', token }),
+        }).catch(() => {});
+      }
+    } catch {}
+    setActiveSection('overview');
+  };
+
+  const handleSiteLogout = () => {
+    try {
+      const raw = localStorage.getItem('site_auth_session');
+      const token = raw ? JSON.parse(raw)?.token : '';
       localStorage.removeItem('site_auth_session');
       if (token) {
         fetch('/api/settings-auth', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'logout', token }),
+          body: JSON.stringify({ action: 'logout', scope: 'site', token }),
         }).catch(() => {});
       }
       window.dispatchEvent(new Event('site-auth-logout'));
     } catch {}
-    setActiveSection('overview');
   };
 
   if (!unlocked) {
@@ -290,7 +297,7 @@ export default function SettingsPage() {
 
           {activeSection === 'appearance' && <AppearanceSection />}
 
-          {activeSection === 'security' && <SecuritySection onLock={handleLock} />}
+          {activeSection === 'security' && <SecuritySection onLock={handleLock} onSiteLogout={handleSiteLogout} />}
 
           {/* Floating Save Bar */}
           {(EDITABLE_SECTIONS.has(activeSection) || isDirty) && (

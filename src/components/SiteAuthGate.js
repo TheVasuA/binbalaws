@@ -34,8 +34,6 @@ export function saveSiteSession(token, expiresAt) {
   const exp = Number.isFinite(Number(expiresAt)) ? Number(expiresAt) : getLocalNextSundayExpiryMs();
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ token, expiresAt: exp }));
-    sessionStorage.setItem('settingsToken', token);
-    sessionStorage.setItem('settingsUnlocked', '1');
   } catch {
     // ignore storage errors
   }
@@ -44,8 +42,6 @@ export function saveSiteSession(token, expiresAt) {
 export function clearSiteSession() {
   try {
     localStorage.removeItem(STORAGE_KEY);
-    sessionStorage.removeItem('settingsToken');
-    sessionStorage.removeItem('settingsUnlocked');
   } catch {
     // ignore storage errors
   }

@@ -20,7 +20,7 @@ export default function SettingsLock({ onUnlock }) {
       const res = await fetch('/api/settings-auth', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'verify', password: pwd }),
+        body: JSON.stringify({ action: 'verify', scope: 'settings', password: pwd }),
       });
       const j = await res.json();
       if (j?.success) {
@@ -76,7 +76,7 @@ export default function SettingsLock({ onUnlock }) {
           <p className="text-gray-300 text-xs mb-3">
             Use your current password to set a new one.
           </p>
-          <ChangePasswordForm />
+          <ChangePasswordForm scope="settings" />
         </div>
       )}
     </div>
