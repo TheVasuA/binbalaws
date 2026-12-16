@@ -1,17 +1,42 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useFetch, formatCurrency, formatNumber } from '@/lib/utils';
+import { useFetch, formatCurrency } from '@/lib/utils';
 import { TRADIFI_NAMES } from '@/lib/tradfi';
 import { useNotify } from '@/lib/notify';
 import { usePortfolioSettings } from '@/lib/settings';
+import FuturesPositions from '@/components/FuturesPositions';
+import PendingOrders from '@/components/PendingOrders';
 
+// ─── Constants ────────────────────────────────────────────────────────────────
+const CHART_TIMEFRAMES = [
+  { label: '1m', value: '1' },
+  { label: '5m', value: '5' },
+  { label: '15m', value: '15' },
+  { label: '1h', value: '60' },
+  { label: '4h', value: '240' },
+  { label: '1D', value: 'D' },
+  { label: '3D', value: '3D' },
+];
+
+const LEVERAGE_PRESETS = [3, 5, 10, 20, 50, 100];
+const BALANCE_PCT_PRESETS = [10, 25, 50, 75, 100];
+const TP_NOTIONAL_PRESETS = [2, 5, 10, 20];
+const SL_NOTIONAL_PRESETS = [5, 10, 15, 25];
+
+const REFRESH_INTERVAL_MS = 10 * 60 * 1000;
+const BALANCE_REFRESH_MS = 5 * 1000;
+const PRICE_REFRESH_MS = 15 * 1000;
+
+// ─── TradingView Chart ────────────────────────────────────────────────────────
 function TradingViewChart({ symbol, interval }) {
   const containerRef = useRef(null);
 
   useEffect(() => {
-    if (!containerRef.current) return;
-    containerRef.current.innerHTML = '';
+    const el = containerRef.current;
+    if (!el || !symbol) return;
+    el.innerHTML = '';
+
     const script = document.createElement('script');
     script.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
     script.async = true;
@@ -24,35 +49,23 @@ function TradingViewChart({ symbol, interval }) {
       theme: 'dark',
       style: '1',
       locale: 'en',
+      backgroundColor: '#161A1E',
+      gridColor: 'rgba(43, 49, 57, 0.35)',
       allow_symbol_change: false,
       hide_top_toolbar: false,
       hide_legend: false,
       withdateranges: true,
       save_image: false,
-      hide_volume: true,
+      hide_volume: false,
       support_host: 'https://www.tradingview.com',
     });
-    containerRef.current.appendChild(script);
+    el.appendChild(script);
   }, [symbol, interval]);
 
   return <div ref={containerRef} className="h-full w-full" />;
 }
 
-const CHART_TIMEFRAMES = [
-  { label: '1m', value: '1' },
-  { label: '5m', value: '5' },
-  { label: '15m', value: '15' },
-  { label: '1hr', value: '60' },
-  { label: '4hr', value: '240' },
-  { label: '1d', value: 'D' },
-  { label: '3d', value: '3D' },
-];
-const REFRESH_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes – prices come from WebSocket
-// Available balance must feel live for order sizing. The /account endpoint is
-// Redis-cached server-side (3s TTL) so many viewers still share one Binance
-// fetch — polling every 5s here is safe and stays rate-limit friendly.
-const BALANCE_REFRESH_MS = 5 * 1000;
-
+// ─── Helpers ──────────────────────────────────────────────────────────────────
 function normalizeOrderQuantity(rawQty, symbolInfo) {
   let quantity = Number(rawQty);
   if (!Number.isFinite(quantity) || quantity <= 0) return 0;
@@ -70,6 +83,29 @@ function getSafePricePrecision(symbolInfo) {
   const parsed = parseInt(symbolInfo?.pricePrecision, 10);
   if (!Number.isFinite(parsed)) return 4;
   return Math.min(Math.max(parsed, 0), 8);
+}
+
+function formatSmartPrice(value, precision) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return '--';
+  if (Number.isFinite(precision)) {
+    return num.toLocaleString('en-US', {
+      minimumFractionDigits: Math.min(precision, 6),
+      maximumFractionDigits: Math.min(precision, 6),
+    });
+  }
+  if (num >= 1000) return num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (num >= 1) return num.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 4 });
+  return num.toLocaleString('en-US', { minimumFractionDigits: 4, maximumFractionDigits: 6 });
+}
+
+function formatCompactVolume(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return '--';
+  if (num >= 1e9) return `$${(num / 1e9).toFixed(2)}B`;
+  if (num >= 1e6) return `$${(num / 1e6).toFixed(2)}M`;
+  if (num >= 1e3) return `$${(num / 1e3).toFixed(1)}K`;
+  return `$${num.toFixed(0)}`;
 }
 
 function computeTriggerPriceFromUsdt({ riskUsdt, side, quantity, markPrice, type }) {
@@ -91,27 +127,22 @@ function computeTriggerPriceFromUsdt({ riskUsdt, side, quantity, markPrice, type
   }
 
   const delta = pnlUsdt / qty;
-  if (!Number.isFinite(delta) || delta <= 0) {
-    return null;
-  }
+  if (!Number.isFinite(delta) || delta <= 0) return null;
 
   if (normalizedSide === 'BUY') {
     return type === 'sl' ? price - delta : price + delta;
   }
-
   return type === 'sl' ? price + delta : price - delta;
 }
 
-// Binance USDT-M futures maintenance margin tiers (approximate)
-// maintAmt is the bracket adjustment that makes liq price sensitive to order size
 function getMaintenanceTier(notionalUsdt) {
   const n = Number(notionalUsdt);
-  if (n < 50000)    return { mmr: 0.0040, maintAmt: 0 };
-  if (n < 250000)   return { mmr: 0.0050, maintAmt: 50 };
-  if (n < 1000000)  return { mmr: 0.0100, maintAmt: 1300 };
-  if (n < 10000000) return { mmr: 0.0250, maintAmt: 16300 };
-  if (n < 20000000) return { mmr: 0.0500, maintAmt: 266300 };
-  return                   { mmr: 0.1000, maintAmt: 1266300 };
+  if (n < 50000) return { mmr: 0.004, maintAmt: 0 };
+  if (n < 250000) return { mmr: 0.005, maintAmt: 50 };
+  if (n < 1000000) return { mmr: 0.01, maintAmt: 1300 };
+  if (n < 10000000) return { mmr: 0.025, maintAmt: 16300 };
+  if (n < 20000000) return { mmr: 0.05, maintAmt: 266300 };
+  return { mmr: 0.1, maintAmt: 1266300 };
 }
 
 function buildCompoundMilestoneSummary({
@@ -157,44 +188,48 @@ function buildCompoundMilestoneSummary({
   };
 }
 
+function getRsiBadgeStyle(rsi) {
+  if (!Number.isFinite(rsi)) return 'bg-[#2B3139] text-[#848E9C]';
+  if (rsi < 30) return 'bg-[#0ECB81]/15 text-[#0ECB81] border border-[#0ECB81]/30';
+  if (rsi > 70) return 'bg-[#F6465D]/15 text-[#F6465D] border border-[#F6465D]/30';
+  return 'bg-[#F0B90B]/10 text-[#F0B90B] border border-[#F0B90B]/25';
+}
+
+// ─── Main Page ────────────────────────────────────────────────────────────────
 export default function NewOrderPage() {
+  // Market & coin selection state
   const [search, setSearch] = useState('');
-  // Asset-class tab for the coins list: 'crypto' | 'stocks' | 'commodities'.
-  const [assetClass, setAssetClass] = useState('crypto');
-  const [coinsTab, setCoinsTab] = useState('threeDay');
+  const [assetClass, setAssetClass] = useState('crypto'); // 'crypto' | 'stocks' | 'commodities'
+  const [coinsTab, setCoinsTab] = useState('threeDay'); // 'threeDay' | 'rsiBelow30' | 'rsiAbove70' | 'favorites'
+  const [favorites, setFavorites] = useState([]);
   const [symbol, setSymbol] = useState('BTCUSDT');
+  const [chartInterval, setChartInterval] = useState('60');
+
+  // Order ticket state
   const [side, setSide] = useState('BUY');
   const [orderType, setOrderType] = useState('MARKET'); // 'MARKET' | 'LIMIT'
-
-  // Pre-select a symbol passed via ?symbol= (e.g. from the Markets "Trade" link).
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const s = params.get('symbol');
-    if (s) setSymbol(s.toUpperCase());
-  }, []);
-
   const [limitPrice, setLimitPrice] = useState('');
   const [isLimitPriceEdited, setIsLimitPriceEdited] = useState(false);
   const [usdtAmount, setUsdtAmount] = useState('100');
-  const [leverage, setLeverage] = useState(20);
+  const [leverage, setLeverage] = useState(3);
+
+  // Risk / TP / SL state (manual only — never auto-filled)
+  const [riskMode, setRiskMode] = useState('usdt'); // 'usdt' | 'price'
   const [stopLossUsdt, setStopLossUsdt] = useState('');
-  const [isStopLossEdited, setIsStopLossEdited] = useState(false);
   const [takeProfitUsdt, setTakeProfitUsdt] = useState('');
-  const [isTargetEdited, setIsTargetEdited] = useState(false);
-  // SL/Target input mode: 'usdt' = risk in USDT (converted), 'price' = enter
-  // the trigger price directly.
-  const [riskMode, setRiskMode] = useState('usdt');
   const [stopLossPriceInput, setStopLossPriceInput] = useState('');
   const [takeProfitPriceInput, setTakeProfitPriceInput] = useState('');
-  const [chartInterval, setChartInterval] = useState('60');
+
+  // Submission & compound state
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [submitResult, setSubmitResult] = useState(null);
   const [compoundData, setCompoundData] = useState({ startingBalance: null, completedTrades: [] });
   const [compoundLoading, setCompoundLoading] = useState(true);
-  const [compoundError, setCompoundError] = useState('');
   const [goalTarget, setGoalTarget] = useState(25000);
+  const [selectedRsi1h, setSelectedRsi1h] = useState(null);
+  const [selectedRsiLoading, setSelectedRsiLoading] = useState(false);
+  const [runningTab, setRunningTab] = useState('positions'); // 'positions' | 'orders'
 
   const { settings } = usePortfolioSettings();
   const { notify } = useNotify();
@@ -203,84 +238,124 @@ export default function NewOrderPage() {
   const orderAlertMinutes = Number(settings?.orderAlertMinutes) || 15;
   const orderAlertBeep = Number(settings?.orderAlertBeep) === 1;
   const maxOpenOrders = Number(settings?.maxOpenOrders) || 5;
+
+  // Hydrate URL ?symbol= and localStorage favorites
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const s = params.get('symbol');
+    if (s) setSymbol(s.toUpperCase());
+
+    try {
+      const savedFavs = JSON.parse(localStorage.getItem('bindash_fav_symbols') || '[]');
+      if (Array.isArray(savedFavs)) setFavorites(savedFavs);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const toggleFavorite = useCallback((sym, e) => {
+    e?.stopPropagation();
+    setFavorites((prev) => {
+      const next = prev.includes(sym) ? prev.filter((item) => item !== sym) : [...prev, sym];
+      try {
+        localStorage.setItem('bindash_fav_symbols', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  // ─── Data Fetching ──────────────────────────────────────────────────────────
   const {
     data: symbolsData,
     loading: symbolsLoading,
-    error: symbolsError,
     refetch: refetchSymbols,
   } = useFetch('/api/futures?type=symbols');
 
   const {
     data: shortlistData,
     loading: shortlistLoading,
-    error: shortlistError,
     refetch: refetchShortlist,
   } = useFetch('/api/futures?type=shortlist3d&limit=200', { refreshInterval: REFRESH_INTERVAL_MS });
 
   const {
     data: rsiScanData,
     loading: rsiScanLoading,
-    error: rsiScanError,
     refetch: refetchRsiScan,
   } = useFetch('/api/futures?type=rsi1hscan&scanLimit=280', { refreshInterval: REFRESH_INTERVAL_MS });
 
   const {
     data: accountData,
     loading: accountLoading,
-    error: accountError,
     refetch: refetchAccount,
   } = useFetch('/api/futures?type=account', { refreshInterval: BALANCE_REFRESH_MS });
 
   const {
     data: positionsData,
     refetch: refetchPositions,
-  } = useFetch('/api/futures?type=positions', { refreshInterval: 10 * 60 * 1000 });
+  } = useFetch('/api/futures?type=positions', { refreshInterval: BALANCE_REFRESH_MS });
 
-  const openPositionCount = positionsData?.positions?.length || 0;
+  const {
+    data: openOrdersData,
+    refetch: refetchOpenOrders,
+  } = useFetch('/api/futures?type=orders', { refreshInterval: BALANCE_REFRESH_MS });
 
   const {
     data: priceData,
     loading: priceLoading,
-    error: priceError,
     refetch: refetchPrice,
-  } = useFetch(`/api/prices?symbols=${symbol || 'BTCUSDT'}`, { refreshInterval: REFRESH_INTERVAL_MS });
+  } = useFetch(`/api/prices?symbols=${symbol || 'BTCUSDT'}`, { refreshInterval: PRICE_REFRESH_MS });
 
+  // Fetch 1h RSI for the currently selected symbol
+  const fetchSelectedRsi = useCallback(async (targetSym) => {
+    if (!targetSym) return;
+    try {
+      setSelectedRsiLoading(true);
+      const res = await fetch(`/api/rsi?symbol=${encodeURIComponent(targetSym)}&interval=1h`);
+      const json = await res.json();
+      setSelectedRsi1h(Number.isFinite(Number(json?.rsi)) ? Number(json.rsi) : null);
+    } catch {
+      setSelectedRsi1h(null);
+    } finally {
+      setSelectedRsiLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchSelectedRsi(symbol);
+  }, [symbol, fetchSelectedRsi]);
+
+  // Load settings goalTarget
   useEffect(() => {
     const loadSettings = async () => {
       try {
         const res = await fetch('/api/settings');
         const data = await res.json();
-        if (data && data.goalTarget !== undefined) setGoalTarget(Number(data.goalTarget) || 25000);
-      } catch (error) {
-        console.error('Failed to load settings:', error);
+        if (data && data.goalTarget !== undefined) {
+          setGoalTarget(Number(data.goalTarget) || 25000);
+        }
+      } catch (err) {
+        console.error('Failed to load settings:', err);
       }
     };
     loadSettings();
   }, []);
 
+  // Load compound milestones
   const fetchCompoundData = useCallback(async (isBackground = false) => {
     try {
       if (!isBackground) setCompoundLoading(true);
-
       const response = await fetch('/api/compound');
       const data = await response.json();
-
-      const rawStartingBalance = Number(data?.startingBalance);
-      const normalizedStartingBalance = Number.isFinite(rawStartingBalance) && rawStartingBalance > 0
-        ? rawStartingBalance
-        : null;
-
-      const normalizedCompletedTrades = Array.isArray(data?.completedTrades)
-        ? data.completedTrades
-        : [];
-
+      const rawStarting = Number(data?.startingBalance);
       setCompoundData({
-        startingBalance: normalizedStartingBalance,
-        completedTrades: normalizedCompletedTrades,
+        startingBalance: Number.isFinite(rawStarting) && rawStarting > 0 ? rawStarting : null,
+        completedTrades: Array.isArray(data?.completedTrades) ? data.completedTrades : [],
       });
-      setCompoundError('');
-    } catch (error) {
-      setCompoundError(error.message || 'Failed to load compound milestones.');
+    } catch (err) {
+      console.error('Failed to load compound data:', err);
     } finally {
       if (!isBackground) setCompoundLoading(false);
     }
@@ -292,41 +367,56 @@ export default function NewOrderPage() {
     return () => clearInterval(interval);
   }, [fetchCompoundData]);
 
-  const symbols = symbolsData || [];
-  const shortlist = shortlistData || [];
-  const rsiBelow30Rows = rsiScanData?.below30 || [];
-  const rsiAbove70Rows = rsiScanData?.above70 || [];
-
-  // TradFi stock/ETF picks — built live from Binance's TRADIFI_PERPETUAL
-  // symbols (category === 'tradfi'). These are tokenized US stocks (AAPL,
-  // NVDA, TSLA…), Asian names, AI-lab proxies and ETFs, all tradable through
-  // the same futures order endpoint as crypto perps. Stock/commodity picks are
-  // now surfaced via the Crypto/US Stocks/Commodities asset-class tabs below,
-  // driven directly from the live symbol list + category.
+  // ─── Derived Market Lists ───────────────────────────────────────────────────
+  const symbols = useMemo(() => symbolsData || [], [symbolsData]);
+  const shortlist = useMemo(() => shortlistData || [], [shortlistData]);
+  const rsiBelow30Rows = useMemo(() => rsiScanData?.below30 || [], [rsiScanData]);
+  const rsiAbove70Rows = useMemo(() => rsiScanData?.above70 || [], [rsiScanData]);
+  const openPositionCount = positionsData?.positions?.length || 0;
 
   useEffect(() => {
     if (symbols.length === 0) return;
-
-    const selectedExists = symbols.some(item => item.symbol === symbol);
-    if (!selectedExists) {
-      const defaultSymbol = symbols.find(item => item.symbol === 'BTCUSDT')?.symbol || symbols[0].symbol;
-      setSymbol(defaultSymbol);
+    if (!symbols.some((item) => item.symbol === symbol)) {
+      const fallback = symbols.find((item) => item.symbol === 'BTCUSDT')?.symbol || symbols[0].symbol;
+      setSymbol(fallback);
     }
   }, [symbols, symbol]);
 
-  // Symbols for the currently selected asset-class tab.
+  const selectedSymbol = useMemo(
+    () => symbols.find((item) => item.symbol === symbol),
+    [symbols, symbol],
+  );
+
+  // Lookup maps for 3D rank, 3D change, and 1h RSI across all lists
+  const shortlistMap = useMemo(() => {
+    const map = new Map();
+    shortlist.forEach((item, index) => {
+      map.set(item.symbol, {
+        rank3d: index + 1,
+        change3dPercent: item.change3dPercent,
+        lastPrice: item.lastPrice,
+      });
+    });
+    return map;
+  }, [shortlist]);
+
+  const rsiMap = useMemo(() => {
+    const map = new Map();
+    rsiBelow30Rows.forEach((item) => map.set(item.symbol, item));
+    rsiAbove70Rows.forEach((item) => map.set(item.symbol, item));
+    return map;
+  }, [rsiBelow30Rows, rsiAbove70Rows]);
+
   const assetClassSymbols = useMemo(() => {
     if (assetClass === 'stocks') return symbols.filter((s) => s.category === 'tradfi');
     if (assetClass === 'commodities') return symbols.filter((s) => s.category === 'commodity');
-    // Default: crypto (treat anything not tagged tradfi/commodity as crypto).
     return symbols.filter((s) => !s.category || s.category === 'crypto');
   }, [assetClass, symbols]);
 
   const filteredSymbols = useMemo(() => {
     const keyword = search.trim().toUpperCase();
     if (!keyword) return assetClassSymbols;
-
-    return assetClassSymbols.filter(item => (
+    return assetClassSymbols.filter((item) => (
       item.symbol.includes(keyword) ||
       item.baseAsset.includes(keyword) ||
       (TRADIFI_NAMES[item.baseAsset] || '').toUpperCase().includes(keyword) ||
@@ -334,101 +424,141 @@ export default function NewOrderPage() {
     ));
   }, [search, assetClassSymbols]);
 
-  const selectedSymbol = useMemo(
-    () => symbols.find(item => item.symbol === symbol),
-    [symbols, symbol],
-  );
-
-  const shortlistMap = useMemo(() => {
-    const map = new Map();
-    shortlist.forEach(item => map.set(item.symbol, item.change3dPercent));
-    return map;
-  }, [shortlist]);
-
   const coinsListRows = useMemo(() => {
     return filteredSymbols
-      .map(item => ({
-        symbol: item.symbol,
-        baseAsset: item.baseAsset,
-        quoteAsset: item.quoteAsset,
-        displayName: TRADIFI_NAMES[item.baseAsset] || null,
-        change3dPercent: shortlistMap.get(item.symbol),
-      }))
+      .map((item) => {
+        const s3d = shortlistMap.get(item.symbol);
+        const rsiInfo = rsiMap.get(item.symbol);
+        return {
+          symbol: item.symbol,
+          baseAsset: item.baseAsset,
+          quoteAsset: item.quoteAsset,
+          category: item.category,
+          displayName: TRADIFI_NAMES[item.baseAsset] || null,
+          rank3d: s3d?.rank3d ?? null,
+          change3dPercent: s3d?.change3dPercent ?? null,
+          lastPrice: s3d?.lastPrice ?? rsiInfo?.lastPrice ?? null,
+          rsi1h: rsiInfo?.rsi1h ?? null,
+          change24hPercent: rsiInfo?.change24hPercent ?? null,
+        };
+      })
       .sort((a, b) => {
-        // Stocks & commodities: alphabetical by symbol. Crypto: 3D movers first.
         if (assetClass !== 'crypto') return a.symbol.localeCompare(b.symbol);
         const av = Number.isFinite(a.change3dPercent) ? a.change3dPercent : -Infinity;
         const bv = Number.isFinite(b.change3dPercent) ? b.change3dPercent : -Infinity;
         if (bv !== av) return bv - av;
         return a.symbol.localeCompare(b.symbol);
       });
-  }, [assetClass, filteredSymbols, shortlistMap]);
+  }, [assetClass, filteredSymbols, shortlistMap, rsiMap]);
 
   const activeCoinRows = useMemo(() => {
-    // RSI strategy scans apply to crypto only. Stocks/commodities and the
-    // crypto "3D Rank" tab all use the filtered symbol list.
+    if (coinsTab === 'favorites') {
+      const keyword = search.trim().toUpperCase();
+      return symbols
+        .filter((s) => favorites.includes(s.symbol))
+        .filter((s) => (
+          !keyword ||
+          s.symbol.includes(keyword) ||
+          s.baseAsset.includes(keyword) ||
+          (TRADIFI_NAMES[s.baseAsset] || '').toUpperCase().includes(keyword)
+        ))
+        .map((s) => {
+          const s3d = shortlistMap.get(s.symbol);
+          const rsiInfo = rsiMap.get(s.symbol);
+          return {
+            symbol: s.symbol,
+            baseAsset: s.baseAsset,
+            quoteAsset: s.quoteAsset,
+            category: s.category,
+            displayName: TRADIFI_NAMES[s.baseAsset] || null,
+            rank3d: s3d?.rank3d ?? null,
+            change3dPercent: s3d?.change3dPercent ?? null,
+            lastPrice: s3d?.lastPrice ?? rsiInfo?.lastPrice ?? null,
+            rsi1h: rsiInfo?.rsi1h ?? null,
+            change24hPercent: rsiInfo?.change24hPercent ?? null,
+          };
+        });
+    }
+
     if (assetClass !== 'crypto' || coinsTab === 'threeDay') {
       return coinsListRows;
     }
 
     const sourceRows = coinsTab === 'rsiBelow30' ? rsiBelow30Rows : rsiAbove70Rows;
     const keyword = search.trim().toUpperCase();
-    if (!keyword) return sourceRows;
+    const filtered = keyword
+      ? sourceRows.filter((item) => (
+          item.symbol.includes(keyword) ||
+          item.baseAsset.includes(keyword) ||
+          item.quoteAsset.includes(keyword)
+        ))
+      : sourceRows;
 
-    return sourceRows.filter(item => (
-      item.symbol.includes(keyword) ||
-      item.baseAsset.includes(keyword) ||
-      item.quoteAsset.includes(keyword)
-    ));
-  }, [assetClass, coinsTab, coinsListRows, rsiBelow30Rows, rsiAbove70Rows, search]);
+    return filtered.map((item) => {
+      const s3d = shortlistMap.get(item.symbol);
+      return {
+        ...item,
+        rank3d: s3d?.rank3d ?? null,
+        change3dPercent: s3d?.change3dPercent ?? null,
+      };
+    });
+  }, [assetClass, coinsTab, coinsListRows, rsiBelow30Rows, rsiAbove70Rows, search, favorites, symbols, shortlistMap, rsiMap]);
 
-  const activeTabBaseCount = useMemo(() => {
-    if (assetClass !== 'crypto' || coinsTab === 'threeDay') return assetClassSymbols.length;
-    return coinsTab === 'rsiBelow30' ? rsiBelow30Rows.length : rsiAbove70Rows.length;
-  }, [assetClass, coinsTab, assetClassSymbols.length, rsiBelow30Rows.length, rsiAbove70Rows.length]);
-
-  const coinsListLoading = (assetClass !== 'crypto' || coinsTab === 'threeDay')
+  const coinsListLoading = (coinsTab === 'threeDay' || assetClass !== 'crypto')
     ? (symbolsLoading || shortlistLoading)
-    : rsiScanLoading;
+    : coinsTab === 'favorites'
+      ? symbolsLoading
+      : rsiScanLoading;
 
-  const currentPrice = useMemo(() => {
-    return Number(priceData?.[symbol]?.price || 0);
-  }, [priceData, symbol]);
+  // ─── Selected Ticker & Price ────────────────────────────────────────────────
+  const tickerInfo = priceData?.[symbol] || null;
+  const currentPrice = Number(tickerInfo?.price || 0);
+  const priceChange24h = Number(tickerInfo?.change24h ?? tickerInfo?.priceChangePercent);
+  const high24h = Number(tickerInfo?.high24h ?? tickerInfo?.highPrice);
+  const low24h = Number(tickerInfo?.low24h ?? tickerInfo?.lowPrice);
+  const quoteVol24h = Number(tickerInfo?.volume24h ?? tickerInfo?.quoteVolume);
+  const selected3d = shortlistMap.get(symbol);
+  const pricePrecision = getSafePricePrecision(selectedSymbol);
 
-  // Pre-fill the limit price with the recent/current price until the user edits
-  // it. Resets to follow the price when the symbol changes.
   useEffect(() => {
     if (!isLimitPriceEdited && currentPrice > 0) {
       setLimitPrice(String(currentPrice));
     }
   }, [currentPrice, symbol, isLimitPriceEdited]);
 
-  // When the symbol changes, re-arm auto-fill of the limit price.
   useEffect(() => {
     setIsLimitPriceEdited(false);
+    setSubmitError('');
+    setSubmitResult(null);
   }, [symbol]);
+
+  // ─── Order Sizing & Risk Calculations ───────────────────────────────────────
+  const availableBalance = Number(accountData?.availableBalance || 0);
+  const totalWalletBalance = Number(accountData?.totalWalletBalance || 0);
+  const totalUnrealizedProfit = Number(accountData?.totalUnrealizedProfit || 0);
+  const totalMarginBalance = Number(accountData?.totalMarginBalance || 0);
 
   const notionalValue = useMemo(() => {
     const amount = Number(usdtAmount);
     const lev = Number(leverage);
-    if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(lev) || lev <= 0) {
-      return 0;
-    }
+    if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(lev) || lev <= 0) return 0;
     return amount * lev;
   }, [usdtAmount, leverage]);
 
+  const sizingReferencePrice = useMemo(() => {
+    if (orderType === 'LIMIT') {
+      const lp = Number(limitPrice);
+      if (Number.isFinite(lp) && lp > 0) return lp;
+    }
+    return currentPrice;
+  }, [orderType, limitPrice, currentPrice]);
+
   const estimatedQuantity = useMemo(() => {
-    if (!Number.isFinite(currentPrice) || currentPrice <= 0 || notionalValue <= 0) {
+    if (!Number.isFinite(sizingReferencePrice) || sizingReferencePrice <= 0 || notionalValue <= 0) {
       return 0;
     }
-    const rawQuantity = notionalValue / currentPrice;
-    return normalizeOrderQuantity(rawQuantity, selectedSymbol);
-  }, [currentPrice, notionalValue, selectedSymbol]);
-
-  const availableBalance = useMemo(
-    () => Number(accountData?.availableBalance || 0),
-    [accountData?.availableBalance],
-  );
+    return normalizeOrderQuantity(notionalValue / sizingReferencePrice, selectedSymbol);
+  }, [sizingReferencePrice, notionalValue, selectedSymbol]);
 
   const completedMilestonesCount = useMemo(
     () => (Array.isArray(compoundData?.completedTrades) ? compoundData.completedTrades.length : 0),
@@ -438,10 +568,8 @@ export default function NewOrderPage() {
   const compoundStartingBalance = useMemo(() => {
     const stored = Number(compoundData?.startingBalance);
     if (Number.isFinite(stored) && stored > 0) return stored;
-
-    const walletBalance = Number(accountData?.totalWalletBalance || 0);
-    return Number.isFinite(walletBalance) && walletBalance > 0 ? walletBalance : 0;
-  }, [compoundData?.startingBalance, accountData?.totalWalletBalance]);
+    return Number.isFinite(totalWalletBalance) && totalWalletBalance > 0 ? totalWalletBalance : 0;
+  }, [compoundData?.startingBalance, totalWalletBalance]);
 
   const compoundMilestone = useMemo(
     () => buildCompoundMilestoneSummary({
@@ -454,106 +582,47 @@ export default function NewOrderPage() {
   );
 
   const compoundMilestoneTargetUsdt = useMemo(() => {
-    const value = Number(compoundMilestone?.milestoneProfit);
-    if (!Number.isFinite(value) || value <= 0) return null;
-    return value;
+    const val = Number(compoundMilestone?.milestoneProfit);
+    return Number.isFinite(val) && val > 0 ? val : null;
   }, [compoundMilestone]);
-
-  const milestoneTargetDisplayUsdt = useMemo(() => {
-    const inputValue = Number(takeProfitUsdt);
-    if (Number.isFinite(inputValue) && inputValue > 0) return inputValue;
-    return compoundMilestoneTargetUsdt;
-  }, [takeProfitUsdt, compoundMilestoneTargetUsdt]);
-
-  const isCustomMilestoneTarget = useMemo(() => {
-    if (!Number.isFinite(milestoneTargetDisplayUsdt) || !Number.isFinite(compoundMilestoneTargetUsdt)) {
-      return false;
-    }
-    return Math.abs(milestoneTargetDisplayUsdt - compoundMilestoneTargetUsdt) > 0.01;
-  }, [milestoneTargetDisplayUsdt, compoundMilestoneTargetUsdt]);
-
-  // Default risk as a % of position notional (usdtAmount × leverage):
-  // Target = 5% of notional, Stop Loss = 10% of notional.
-  const defaultTakeProfitUsdt = useMemo(() => {
-    if (!Number.isFinite(notionalValue) || notionalValue <= 0) return null;
-    return notionalValue * 0.05;
-  }, [notionalValue]);
-
-  const defaultStopLossUsdt = useMemo(() => {
-    if (!Number.isFinite(notionalValue) || notionalValue <= 0) return null;
-    return notionalValue * 0.10;
-  }, [notionalValue]);
-
-  useEffect(() => {
-    if (isTargetEdited) return;
-    if (!Number.isFinite(defaultTakeProfitUsdt) || defaultTakeProfitUsdt <= 0) return;
-
-    const defaultTarget = defaultTakeProfitUsdt.toFixed(2);
-    if (takeProfitUsdt !== defaultTarget) {
-      setTakeProfitUsdt(defaultTarget);
-    }
-  }, [defaultTakeProfitUsdt, isTargetEdited, takeProfitUsdt]);
-
-  useEffect(() => {
-    if (isStopLossEdited) return;
-    if (!Number.isFinite(defaultStopLossUsdt) || defaultStopLossUsdt <= 0) return;
-
-    const defaultStopLoss = defaultStopLossUsdt.toFixed(2);
-    if (stopLossUsdt !== defaultStopLoss) {
-      setStopLossUsdt(defaultStopLoss);
-    }
-  }, [defaultStopLossUsdt, isStopLossEdited, stopLossUsdt]);
 
   const setAmountByPercent = (percent) => {
     if (!Number.isFinite(availableBalance) || availableBalance <= 0) return;
-    const nextAmount = (availableBalance * percent) / 100;
-    setUsdtAmount(nextAmount.toFixed(2));
+    setUsdtAmount(((availableBalance * percent) / 100).toFixed(2));
   };
 
   const applyCompoundMilestoneTarget = () => {
-    if (!Number.isFinite(compoundMilestoneTargetUsdt) || compoundMilestoneTargetUsdt <= 0) return;
-    setIsTargetEdited(false);
+    if (!compoundMilestoneTargetUsdt) return;
+    setRiskMode('usdt');
     setTakeProfitUsdt(compoundMilestoneTargetUsdt.toFixed(2));
   };
 
   const setRiskUsdtByPercent = (type, percent) => {
     if (!Number.isFinite(notionalValue) || notionalValue <= 0) return;
-    const pct = Number(percent) / 100;
-    if (!Number.isFinite(pct) || pct <= 0) return;
-
-    const usdtRisk = (notionalValue * pct).toFixed(2);
+    const val = (notionalValue * (Number(percent) / 100)).toFixed(2);
     if (type === 'sl') {
-      setIsStopLossEdited(true);
-      setStopLossUsdt(usdtRisk);
-      return;
+      setStopLossUsdt(val);
+    } else {
+      setTakeProfitUsdt(val);
     }
-    setIsTargetEdited(true);
-    setTakeProfitUsdt(usdtRisk);
   };
 
   const usdtSliderPct = useMemo(() => {
     if (!availableBalance || availableBalance <= 0) return 0;
-    const pct = (Number(usdtAmount) / availableBalance) * 100;
-    return Math.min(100, Math.max(0, Math.round(pct)));
+    return Math.min(100, Math.max(0, Math.round((Number(usdtAmount) / availableBalance) * 100)));
   }, [usdtAmount, availableBalance]);
 
   const liquidationTier = useMemo(() => getMaintenanceTier(notionalValue), [notionalValue]);
 
   const liquidationPrice = useMemo(() => {
-    const ep = currentPrice;
+    const ep = sizingReferencePrice;
     const lev = Number(leverage);
     const usdt = Number(usdtAmount);
     const balance = availableBalance;
     const { mmr } = liquidationTier;
-    if (
-      !Number.isFinite(ep) || ep <= 0 ||
-      !Number.isFinite(lev) || lev <= 0 ||
-      !Number.isFinite(usdt) || usdt <= 0 ||
-      !Number.isFinite(balance) || balance <= 0
-    ) return null;
-    // Cross-margin style: at what price does the full balance get wiped?
-    // Long:  Liq = EP × (1 + MMR − balance / (usdt × lev))
-    // Short: Liq = EP × (1 − MMR + balance / (usdt × lev))
+    if (!ep || ep <= 0 || !lev || lev <= 0 || !usdt || usdt <= 0 || !balance || balance <= 0) {
+      return null;
+    }
     const balanceFactor = balance / (usdt * lev);
     if (side === 'BUY') {
       const liq = ep * (1 + mmr - balanceFactor);
@@ -561,48 +630,63 @@ export default function NewOrderPage() {
     }
     const liq = ep * (1 - mmr + balanceFactor);
     return liq > ep ? liq : null;
-  }, [currentPrice, leverage, usdtAmount, availableBalance, side, liquidationTier]);
+  }, [sizingReferencePrice, leverage, usdtAmount, availableBalance, side, liquidationTier]);
 
   const stopLossTriggerPreview = useMemo(() => {
+    if (riskMode === 'price') {
+      const p = Number(stopLossPriceInput);
+      return Number.isFinite(p) && p > 0 ? p : null;
+    }
     if (stopLossUsdt.trim() === '') return null;
     return computeTriggerPriceFromUsdt({
       riskUsdt: stopLossUsdt,
       side,
       quantity: estimatedQuantity,
-      markPrice: currentPrice,
+      markPrice: sizingReferencePrice,
       type: 'sl',
     });
-  }, [stopLossUsdt, side, estimatedQuantity, currentPrice]);
+  }, [riskMode, stopLossPriceInput, stopLossUsdt, side, estimatedQuantity, sizingReferencePrice]);
 
   const takeProfitTriggerPreview = useMemo(() => {
+    if (riskMode === 'price') {
+      const p = Number(takeProfitPriceInput);
+      return Number.isFinite(p) && p > 0 ? p : null;
+    }
     if (takeProfitUsdt.trim() === '') return null;
     return computeTriggerPriceFromUsdt({
       riskUsdt: takeProfitUsdt,
       side,
       quantity: estimatedQuantity,
-      markPrice: currentPrice,
+      markPrice: sizingReferencePrice,
       type: 'tp',
     });
-  }, [takeProfitUsdt, side, estimatedQuantity, currentPrice]);
+  }, [riskMode, takeProfitPriceInput, takeProfitUsdt, side, estimatedQuantity, sizingReferencePrice]);
 
-  const formatTriggerPrice = (value) => {
-    if (!Number.isFinite(value) || value <= 0) return '--';
-    return Number(value).toFixed(getSafePricePrecision(selectedSymbol));
-  };
+  const riskRewardRatio = useMemo(() => {
+    if (riskMode === 'usdt') {
+      const tp = Number(takeProfitUsdt);
+      const sl = Number(stopLossUsdt);
+      if (tp > 0 && sl > 0) return (tp / sl).toFixed(2);
+      return null;
+    }
+    if (takeProfitTriggerPreview && stopLossTriggerPreview && sizingReferencePrice > 0) {
+      const reward = Math.abs(takeProfitTriggerPreview - sizingReferencePrice);
+      const risk = Math.abs(sizingReferencePrice - stopLossTriggerPreview);
+      if (risk > 0) return (reward / risk).toFixed(2);
+    }
+    return null;
+  }, [riskMode, takeProfitUsdt, stopLossUsdt, takeProfitTriggerPreview, stopLossTriggerPreview, sizingReferencePrice]);
 
-  // tradingViewSrc removed – using script-based TradingViewChart component instead
-
+  // ─── Submit Order ───────────────────────────────────────────────────────────
   const handleSubmit = async (event) => {
     event.preventDefault();
     setSubmitError('');
     setSubmitResult(null);
 
-    // ── Maximum Orders guard ──
     if (openPositionCount >= maxOpenOrders) {
-      setSubmitError(`Max open orders reached (${openPositionCount} ≥ ${maxOpenOrders}). Close some positions before placing new orders.`);
+      setSubmitError(`Max open orders reached (${openPositionCount} / ${maxOpenOrders}). Close a position first.`);
       return;
     }
-
     if (!symbol) {
       setSubmitError('Please select a futures symbol.');
       return;
@@ -610,40 +694,36 @@ export default function NewOrderPage() {
 
     const parsedLeverage = parseInt(leverage, 10);
     if (!Number.isFinite(parsedLeverage) || parsedLeverage < 1 || parsedLeverage > 125) {
-      setSubmitError('Leverage must be between 1 and 125.');
+      setSubmitError('Leverage must be between 1x and 125x.');
       return;
     }
 
     const parsedUsdtAmount = Number(usdtAmount);
     if (!Number.isFinite(parsedUsdtAmount) || parsedUsdtAmount <= 0) {
-      setSubmitError('USDT amount must be a positive number.');
+      setSubmitError('Margin amount must be a positive number.');
       return;
     }
 
     const isPriceMode = riskMode === 'price';
-
-    // USDT-mode inputs (risk amounts) — only validated when in USDT mode.
     const parsedStopLossUsdt = isPriceMode || stopLossUsdt.trim() === '' ? null : Number(stopLossUsdt);
     const parsedTakeProfitUsdt = isPriceMode || takeProfitUsdt.trim() === '' ? null : Number(takeProfitUsdt);
-
-    // Price-mode inputs (trigger prices entered directly).
     const parsedStopLossPriceInput = !isPriceMode || stopLossPriceInput.trim() === '' ? null : Number(stopLossPriceInput);
     const parsedTakeProfitPriceInput = !isPriceMode || takeProfitPriceInput.trim() === '' ? null : Number(takeProfitPriceInput);
 
     if (parsedStopLossUsdt !== null && (!Number.isFinite(parsedStopLossUsdt) || parsedStopLossUsdt <= 0)) {
-      setSubmitError('Stop loss USDT value must be a positive number or empty.');
+      setSubmitError('Stop loss USDT must be positive or empty.');
       return;
     }
     if (parsedTakeProfitUsdt !== null && (!Number.isFinite(parsedTakeProfitUsdt) || parsedTakeProfitUsdt <= 0)) {
-      setSubmitError('Target USDT value must be a positive number or empty.');
+      setSubmitError('Take profit USDT must be positive or empty.');
       return;
     }
     if (parsedStopLossPriceInput !== null && (!Number.isFinite(parsedStopLossPriceInput) || parsedStopLossPriceInput <= 0)) {
-      setSubmitError('Stop loss price must be a positive number or empty.');
+      setSubmitError('Stop loss price must be positive or empty.');
       return;
     }
     if (parsedTakeProfitPriceInput !== null && (!Number.isFinite(parsedTakeProfitPriceInput) || parsedTakeProfitPriceInput <= 0)) {
-      setSubmitError('Target price must be a positive number or empty.');
+      setSubmitError('Take profit price must be positive or empty.');
       return;
     }
 
@@ -652,82 +732,76 @@ export default function NewOrderPage() {
       return;
     }
 
-    // For a LIMIT order, validate the limit price and size the position from it.
     const isLimit = orderType === 'LIMIT';
     const parsedLimitPrice = Number(limitPrice);
     if (isLimit && (!Number.isFinite(parsedLimitPrice) || parsedLimitPrice <= 0)) {
       setSubmitError('Enter a valid limit price.');
       return;
     }
-    const sizingPrice = isLimit ? parsedLimitPrice : currentPrice;
 
+    const sizingPrice = isLimit ? parsedLimitPrice : currentPrice;
     const rawQuantity = (parsedUsdtAmount * parsedLeverage) / sizingPrice;
     const normalizedQuantity = normalizeOrderQuantity(rawQuantity, selectedSymbol);
 
     if (!Number.isFinite(normalizedQuantity) || normalizedQuantity <= 0) {
-      setSubmitError('Calculated quantity is too small for this symbol. Increase USDT amount.');
+      setSubmitError('Calculated quantity is too small. Increase margin or leverage.');
       return;
     }
 
     const minQty = Number(selectedSymbol?.minQty);
     if (Number.isFinite(minQty) && minQty > 0 && normalizedQuantity < minQty) {
-      setSubmitError(`Calculated quantity ${normalizedQuantity} is below min qty ${minQty} for ${symbol}.`);
+      setSubmitError(`Quantity ${normalizedQuantity} is below minimum ${minQty} for ${symbol}.`);
       return;
     }
 
-    // Resolve trigger prices: direct in price mode, else convert from USDT risk.
     const computedStopLossPrice = isPriceMode
       ? parsedStopLossPriceInput
       : (parsedStopLossUsdt === null
-        ? null
-        : computeTriggerPriceFromUsdt({
-          riskUsdt: parsedStopLossUsdt,
-          side,
-          quantity: normalizedQuantity,
-          markPrice: currentPrice,
-          type: 'sl',
-        }));
+          ? null
+          : computeTriggerPriceFromUsdt({
+              riskUsdt: parsedStopLossUsdt,
+              side,
+              quantity: normalizedQuantity,
+              markPrice: sizingPrice,
+              type: 'sl',
+            }));
 
     const computedTakeProfitPrice = isPriceMode
       ? parsedTakeProfitPriceInput
       : (parsedTakeProfitUsdt === null
-        ? null
-        : computeTriggerPriceFromUsdt({
-          riskUsdt: parsedTakeProfitUsdt,
-          side,
-          quantity: normalizedQuantity,
-          markPrice: currentPrice,
-          type: 'tp',
-        }));
+          ? null
+          : computeTriggerPriceFromUsdt({
+              riskUsdt: parsedTakeProfitUsdt,
+              side,
+              quantity: normalizedQuantity,
+              markPrice: sizingPrice,
+              type: 'tp',
+            }));
 
     if (parsedStopLossUsdt !== null && (!Number.isFinite(computedStopLossPrice) || computedStopLossPrice <= 0)) {
-      setSubmitError('Stop loss USDT value is too large for this position size.');
+      setSubmitError('Stop loss USDT is too large for this position size.');
       return;
     }
-
     if (parsedTakeProfitUsdt !== null && (!Number.isFinite(computedTakeProfitPrice) || computedTakeProfitPrice <= 0)) {
-      setSubmitError('Target USDT value is too large for this position size.');
+      setSubmitError('Take profit USDT is too large for this position size.');
       return;
     }
 
-    // Validate price-mode SL/TP are on the correct side of the entry price.
-    const entryRef = isLimit ? parsedLimitPrice : currentPrice;
     if (isPriceMode && computedStopLossPrice !== null) {
-      const slWrong = side === 'BUY' ? computedStopLossPrice >= entryRef : computedStopLossPrice <= entryRef;
+      const slWrong = side === 'BUY' ? computedStopLossPrice >= sizingPrice : computedStopLossPrice <= sizingPrice;
       if (slWrong) {
-        setSubmitError(`Stop loss price must be ${side === 'BUY' ? 'below' : 'above'} entry (${entryRef}).`);
+        setSubmitError(`Stop loss price must be ${side === 'BUY' ? 'below' : 'above'} entry (${sizingPrice}).`);
         return;
       }
     }
     if (isPriceMode && computedTakeProfitPrice !== null) {
-      const tpWrong = side === 'BUY' ? computedTakeProfitPrice <= entryRef : computedTakeProfitPrice >= entryRef;
+      const tpWrong = side === 'BUY' ? computedTakeProfitPrice <= sizingPrice : computedTakeProfitPrice >= sizingPrice;
       if (tpWrong) {
-        setSubmitError(`Target price must be ${side === 'BUY' ? 'above' : 'below'} entry (${entryRef}).`);
+        setSubmitError(`Take profit price must be ${side === 'BUY' ? 'above' : 'below'} entry (${sizingPrice}).`);
         return;
       }
     }
 
-    const pricePrecision = getSafePricePrecision(selectedSymbol);
     const normalizedStopLossPrice = computedStopLossPrice === null
       ? null
       : Number(computedStopLossPrice.toFixed(pricePrecision));
@@ -737,7 +811,6 @@ export default function NewOrderPage() {
 
     try {
       setSubmitting(true);
-
       const response = await fetch('/api/futures', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -762,16 +835,15 @@ export default function NewOrderPage() {
 
       setSubmitResult(result.data);
       refetchAccount();
+      refetchPositions();
 
-      // ── Order Alert: sticky notification for N minutes (or until dismissed) ──
       if (orderAlertTimer.current) clearTimeout(orderAlertTimer.current);
-      const alertMs = orderAlertMinutes * 60 * 1000;
       notify({
         level: 'info',
         beep: orderAlertBeep,
         title: 'New Order Placed',
-        message: `${side} ${symbol} × ${normalizedQuantity} @ ${currentPrice.toFixed(4)} — alarm active for ${orderAlertMinutes} min`,
-        duration: alertMs,
+        message: `${side} ${symbol} × ${normalizedQuantity} @ ${sizingPrice.toFixed(4)} — alarm active for ${orderAlertMinutes} min`,
+        duration: orderAlertMinutes * 60 * 1000,
         sticky: false,
       });
     } catch (error) {
@@ -781,353 +853,642 @@ export default function NewOrderPage() {
     }
   };
 
+  const handleRefreshAll = () => {
+    refetchSymbols();
+    refetchShortlist();
+    refetchRsiScan();
+    refetchAccount();
+    refetchPositions();
+    refetchOpenOrders();
+    refetchPrice();
+    fetchCompoundData(true);
+    fetchSelectedRsi(symbol);
+  };
+
+  const handleRefreshRunning = () => {
+    refetchPositions();
+    refetchOpenOrders();
+    refetchAccount();
+  };
+
+  const handleSelectSymbolFromRunning = useCallback((sym) => {
+    if (!sym) return;
+    setSymbol(sym);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
+
+  const openOrdersList = Array.isArray(openOrdersData) ? openOrdersData : [];
+  const runningPositions = positionsData?.positions || [];
+
+  const isPositive24h = Number.isFinite(priceChange24h) && priceChange24h >= 0;
+
   return (
-    <div className="max-w-full xl:max-w-screen-2xl mx-auto px-2 sm:px-6 lg:px-12 py-4 md:py-8 flex flex-col">
-      <div className="grid grid-cols-1 xl:grid-cols-4 gap-4 md:gap-6">
-        <section className="xl:col-span-3 bg-gray-800/50 rounded-xl border border-gray-700 p-4 md:p-6">
-          <div className="mb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <h2 className="text-lg md:text-xl font-semibold text-white">Place Order</h2>
-            <button
-              onClick={() => {
-                refetchSymbols();
-                refetchAccount();
-                fetchCompoundData();
-                refetchPrice();
-                refetchShortlist();
-                refetchRsiScan();
-              }}
-              className="px-4 py-2 rounded-lg bg-gray-800 border border-gray-700 text-gray-200 hover:bg-gray-700 transition-colors"
-            >
-              Refresh Data
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 xl:grid-cols-4 gap-4">
-            <div className="xl:col-span-3">
-              <div className="flex flex-col gap-3 mb-3">
-                <p className="text-sm text-gray-300">
-                  Selected Symbol Chart: <span className="text-white font-semibold">{symbol || 'BTCUSDT'}</span>
-                </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {CHART_TIMEFRAMES.map((item) => (
-                    <button
-                      key={item.value}
-                      type="button"
-                      onClick={() => setChartInterval(item.value)}
-                      className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
-                        chartInterval === item.value
-                          ? 'bg-blue-500/20 border-blue-500 text-blue-300'
-                          : 'bg-gray-900 border-gray-700 text-gray-300 hover:bg-gray-800'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
+    <div className="min-h-screen bg-[#0B0E11] text-[#EAECEF] px-2 sm:px-4 py-3">
+      <div className="max-w-[1920px] mx-auto flex flex-col gap-2">
+        {/* ── TOP BINANCE TICKER HEADER BAR ──────────────────────────────────── */}
+        <header className="bg-[#161A1E] border border-[#2B3139] rounded-lg px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+          {/* Left: Selected Pair + Live Price */}
+          <div className="flex flex-wrap items-center gap-4 sm:gap-6">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-full bg-[#F0B90B]/15 border border-[#F0B90B]/40 flex items-center justify-center text-xs font-bold text-[#F0B90B]">
+                {(selectedSymbol?.baseAsset || symbol.replace('USDT', '')).slice(0, 3)}
               </div>
-
-              <div className="h-[520px] rounded-lg border border-gray-700 overflow-hidden bg-gray-900">
-                <TradingViewChart
-                  key={`${symbol}-${chartInterval}`}
-                  symbol={(symbol || 'BTCUSDT').toUpperCase()}
-                  interval={chartInterval}
-                />
+              <div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={(e) => toggleFavorite(symbol, e)}
+                    className={`text-base leading-none cursor-pointer transition-colors ${
+                      favorites.includes(symbol) ? 'text-[#F0B90B]' : 'text-[#5E6673] hover:text-[#EAECEF]'
+                    }`}
+                    title={favorites.includes(symbol) ? 'Remove from favorites' : 'Add to favorites'}
+                  >
+                    {favorites.includes(symbol) ? '★' : '☆'}
+                  </button>
+                  <h1 className="text-base sm:text-lg font-bold tracking-tight text-white">
+                    {symbol}
+                  </h1>
+                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#2B3139] text-[#F0B90B]">
+                    PERP
+                  </span>
+                  {selectedSymbol?.category && selectedSymbol.category !== 'crypto' && (
+                    <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 uppercase">
+                      {selectedSymbol.category}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-[#848E9C]">
+                  {TRADIFI_NAMES[selectedSymbol?.baseAsset] || `${selectedSymbol?.baseAsset || ''} / ${selectedSymbol?.quoteAsset || 'USDT'} Perpetual`}
+                </p>
               </div>
             </div>
 
-            <form onSubmit={handleSubmit} className="xl:col-span-1 space-y-3 rounded-xl border border-gray-700 bg-gray-900/60 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-white">Order Entry</h3>
-                <div className="inline-flex rounded-md border border-gray-700 overflow-hidden">
-                  <button type="button" className="px-2 py-1 text-xs bg-yellow-500/20 text-yellow-300 border-r border-gray-700">Market</button>
-                  <button type="button" disabled className="px-2 py-1 text-xs text-gray-500">Limit</button>
-                </div>
-                {openPositionCount > 0 && (
-                  <span className={`text-xs px-2 py-1 rounded-full border ${openPositionCount >= maxOpenOrders ? 'bg-red-500/20 text-red-400 border-red-500/40' : 'bg-blue-500/20 text-blue-300 border-blue-500/40'}`}>
-                    {openPositionCount}/{maxOpenOrders} orders
-                  </span>
-                )}
-              </div>
+            <div className="h-8 w-px bg-[#2B3139] hidden sm:block" />
 
+            {/* Live Mark Price */}
+            <div className="flex flex-col">
+              <span className={`text-lg sm:text-xl font-bold tabular-nums leading-tight ${
+                priceLoading && !currentPrice
+                  ? 'text-[#848E9C]'
+                  : isPositive24h
+                    ? 'text-[#0ECB81]'
+                    : 'text-[#F6465D]'
+              }`}>
+                {currentPrice > 0 ? formatSmartPrice(currentPrice, pricePrecision) : '--'}
+              </span>
+              <span className={`text-[11px] font-medium tabular-nums ${
+                !Number.isFinite(priceChange24h)
+                  ? 'text-[#848E9C]'
+                  : isPositive24h
+                    ? 'text-[#0ECB81]'
+                    : 'text-[#F6465D]'
+              }`}>
+                {Number.isFinite(priceChange24h)
+                  ? `${isPositive24h ? '+' : ''}${priceChange24h.toFixed(2)}% (24h)`
+                  : '24h --'}
+              </span>
+            </div>
+
+            {/* Market Metrics */}
+            <div className="hidden md:flex items-center gap-5 text-xs">
               <div>
-                <label className="block text-xs text-gray-400 mb-1">Symbol</label>
-                <input
-                  type="text"
-                  value={symbol}
-                  readOnly
-                  className="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-white font-medium"
-                />
+                <div className="text-[10px] text-[#848E9C]">24h High</div>
+                <div className="font-medium tabular-nums text-[#EAECEF]">
+                  {Number.isFinite(high24h) && high24h > 0 ? formatSmartPrice(high24h, pricePrecision) : '--'}
+                </div>
               </div>
-
-              <div className="flex items-center justify-between text-xm text-gray-400">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="relative flex h-2 w-2" title="Live balance — updates every 5s">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75" />
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500" />
-                  </span>
-                  Available
-                </span>
-                <span className="text-pink-400 font-medium">{formatCurrency(availableBalance || 0)}</span>
-              </div>
-
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs text-gray-400">Leverage</label>
-                  <div className="flex items-center gap-1">
-                    <input
-                      type="number"
-                      min="1"
-                      max="125"
-                      value={leverage}
-                      onChange={(e) => setLeverage(e.target.value)}
-                      className="w-14 bg-gray-900 border border-gray-700 rounded px-2 py-0.5 text-white text-xs text-center"
-                    />
-                    <span className="text-gray-400 text-xs">x</span>
-                  </div>
+                <div className="text-[10px] text-[#848E9C]">24h Low</div>
+                <div className="font-medium tabular-nums text-[#EAECEF]">
+                  {Number.isFinite(low24h) && low24h > 0 ? formatSmartPrice(low24h, pricePrecision) : '--'}
                 </div>
-                <input
-                  type="range"
-                  min="1"
-                  max="125"
-                  step="1"
-                  value={Number(leverage) || 1}
-                  onChange={(e) => setLeverage(e.target.value)}
-                  className="w-full accent-blue-500 cursor-pointer"
-                />
-                <div className="grid grid-cols-4 gap-1.5 mt-2">
-                  {[10, 20, 30, 50].map((value) => (
-                    <button
-                      key={value}
-                      type="button"
-                      onClick={() => setLeverage(String(value))}
-                      className={`py-1 rounded-md text-xs border transition-colors ${
-                        String(leverage) === String(value)
-                          ? 'border-blue-500 text-blue-300 bg-blue-500/20'
-                          : 'border-gray-700 text-gray-300 bg-gray-900 hover:bg-gray-800'
-                      }`}
-                    >
-                      {value}x
-                    </button>
-                  ))}
-                </div>
-                {/* Max leverage — requests 125x; the server clamps it down to the
-                    symbol's real maximum so the order never fails. */}
-                <button
-                  type="button"
-                  onClick={() => setLeverage('125')}
-                  className={`mt-1.5 w-full py-1 rounded-md text-xs font-semibold border transition-colors ${
-                    String(leverage) === '125'
-                      ? 'border-yellow-500 text-yellow-300 bg-yellow-500/20'
-                      : 'border-yellow-600/50 text-yellow-400 bg-yellow-900/20 hover:bg-yellow-900/40'
-                  }`}
-                >
-                  ⚡ Max Leverage
-                </button>
               </div>
-
               <div>
-                <label className="block text-xs text-gray-400 mb-1">Order Size (USDT)</label>
-                <input
-                  type="number"
-                  step="any"
-                  placeholder="Enter USDT amount"
-                  value={usdtAmount}
-                  onChange={(e) => setUsdtAmount(e.target.value)}
-                  className="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-white"
-                />
-                <div className="mt-2 space-y-1">
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    step="1"
-                    value={usdtSliderPct}
-                    onChange={(e) => {
-                      const pct = Number(e.target.value);
-                      if (availableBalance > 0) {
-                        setUsdtAmount(((availableBalance * pct) / 100).toFixed(2));
-                      }
-                    }}
-                    className="w-full accent-blue-500 cursor-pointer"
-                  />
-                  <div className="flex justify-between text-[10px] text-gray-500">
-                    <span>0%</span>
-                    <span className="text-blue-300 font-medium">{usdtSliderPct}% of balance</span>
-                    <span>100%</span>
-                  </div>
+                <div className="text-[10px] text-[#848E9C]">24h Vol (USDT)</div>
+                <div className="font-medium tabular-nums text-[#EAECEF]">
+                  {formatCompactVolume(quoteVol24h)}
                 </div>
-                {notionalValue > 0 && (
-                  <p className="text-[11px] text-gray-400 mt-1">
-                    {Number(usdtAmount).toLocaleString('en-US', { maximumFractionDigits: 2 })}
-                    {' x '}
-                    {Number(leverage).toLocaleString('en-US', { maximumFractionDigits: 2 })}
-                    {' = '}
-                    <span className="text-blue-300 font-medium">
-                      {notionalValue.toLocaleString('en-US', { maximumFractionDigits: 2 })} USDT
+              </div>
+              <div>
+                <div className="text-[10px] text-[#848E9C]">3D Rank / Chg</div>
+                <div className="font-medium tabular-nums flex items-center gap-1.5">
+                  {selected3d ? (
+                    <>
+                      <span className="text-[#F0B90B]">#{selected3d.rank3d}</span>
+                      <span className={selected3d.change3dPercent >= 0 ? 'text-[#0ECB81]' : 'text-[#F6465D]'}>
+                        {selected3d.change3dPercent >= 0 ? '+' : ''}{selected3d.change3dPercent}%
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-[#848E9C]">--</span>
+                  )}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[#848E9C]">1h RSI (14)</div>
+                <div>
+                  {selectedRsiLoading ? (
+                    <span className="text-[#848E9C]">...</span>
+                  ) : Number.isFinite(selectedRsi1h) ? (
+                    <span className={`inline-block px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums ${getRsiBadgeStyle(selectedRsi1h)}`}>
+                      {selectedRsi1h.toFixed(1)}
                     </span>
-                  </p>
-                )}
+                  ) : (
+                    <span className="text-[#848E9C]">--</span>
+                  )}
+                </div>
               </div>
+            </div>
+          </div>
 
+          {/* Right: Wallet & Refresh */}
+          <div className="flex items-center gap-3">
+            <div className="hidden sm:flex items-center gap-4 text-xs bg-[#0B0E11] border border-[#2B3139] rounded-md px-3 py-1.5">
               <div>
-                {/* SL/Target input mode */}
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs text-gray-400">Target / Stop Loss</span>
-                  <div className="flex gap-1 bg-gray-900 border border-gray-700 rounded-lg p-0.5">
-                    <button type="button" onClick={() => setRiskMode('usdt')}
-                      className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
-                        riskMode === 'usdt' ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'
-                      }`}>USDT</button>
-                    <button type="button" onClick={() => setRiskMode('price')}
-                      className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
-                        riskMode === 'price' ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'
-                      }`}>Price</button>
-                  </div>
-                </div>
-
-                {riskMode === 'usdt' ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-xs text-gray-400 mb-1">Target (USDT)</label>
-                      <input
-                        type="number" step="any" placeholder="e.g. 100"
-                        value={takeProfitUsdt}
-                        onChange={(e) => { setIsTargetEdited(true); setTakeProfitUsdt(e.target.value); }}
-                        className="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-gray-400 mb-1">Stop Loss (USDT)</label>
-                      <input
-                        type="number" step="any" placeholder="e.g. 50"
-                        value={stopLossUsdt}
-                        onChange={(e) => { setIsStopLossEdited(true); setStopLossUsdt(e.target.value); }}
-                        className="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-white"
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-xs text-gray-400 mb-1">Target (Price)</label>
-                      <input
-                        type="number" step="any" placeholder="trigger price"
-                        value={takeProfitPriceInput}
-                        onChange={(e) => setTakeProfitPriceInput(e.target.value)}
-                        className="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-white tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-gray-400 mb-1">Stop Loss (Price)</label>
-                      <input
-                        type="number" step="any" placeholder="trigger price"
-                        value={stopLossPriceInput}
-                        onChange={(e) => setStopLossPriceInput(e.target.value)}
-                        className="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-white tabular-nums"
-                      />
-                    </div>
-                  </div>
-                )}
-                <div className={`grid grid-cols-4 gap-1.5 mt-2 ${riskMode === 'price' ? 'hidden' : ''}`}>
-                  {[1, 2].map((pct) => (
-                    <button
-                      key={`tp-${pct}`}
-                      type="button"
-                      onClick={() => setRiskUsdtByPercent('tp', pct)}
-                      className="py-1 rounded-md text-xs border border-gray-700 text-green-300 bg-gray-900 hover:bg-gray-800"
-                    >
-                      TP {pct}%
-                    </button>
-                  ))}
-                  {[1, 2].map((pct) => (
-                    <button
-                      key={`sl-${pct}`}
-                      type="button"
-                      onClick={() => setRiskUsdtByPercent('sl', pct)}
-                      className="py-1 rounded-md text-xs border border-gray-700 text-yellow-300 bg-gray-900 hover:bg-gray-800"
-                    >
-                      SL {pct}%
-                    </button>
-                  ))}
-                </div>
-                <div className="text-[11px] text-gray-500 mt-1 space-y-1">
-                  {(stopLossUsdt.trim() !== '' || takeProfitUsdt.trim() !== '') && (
-                    <p>
-                      TP trigger: <span className="text-green-300">{formatTriggerPrice(takeProfitTriggerPreview)}</span>
-                      {' | '}
-                      SL trigger: <span className="text-yellow-300">{formatTriggerPrice(stopLossTriggerPreview)}</span>
-                    </p>
-                  )}
-                </div>
+                <span className="text-[#848E9C] mr-1.5">Avail:</span>
+                <span className="font-semibold text-white tabular-nums">
+                  {accountLoading && !availableBalance ? '...' : formatCurrency(availableBalance, 2)}
+                </span>
               </div>
+              <div className="h-3.5 w-px bg-[#2B3139]" />
+              <div>
+                <span className="text-[#848E9C] mr-1.5">Positions:</span>
+                <span className={`font-semibold tabular-nums ${
+                  openPositionCount >= maxOpenOrders ? 'text-[#F6465D]' : 'text-[#F0B90B]'
+                }`}>
+                  {openPositionCount}/{maxOpenOrders}
+                </span>
+              </div>
+            </div>
 
-              {priceError && (
-                <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-lg px-3 py-2 text-yellow-300 text-sm">
-                  {priceError}
-                </div>
-              )}
+            <button
+              type="button"
+              onClick={handleRefreshAll}
+              className="px-3 py-1.5 rounded-md bg-[#2B3139] hover:bg-[#363D47] text-xs font-medium text-[#EAECEF] transition-colors cursor-pointer"
+            >
+              Refresh
+            </button>
+          </div>
+        </header>
 
-              {submitError && (
-                <div className="bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2 text-red-300 text-sm">
-                  {submitError}
-                </div>
-              )}
-
-              {submitResult && (
-                <div className="bg-green-500/10 border border-green-500/30 rounded-lg px-3 py-2 text-green-300 text-sm">
-                  <p>
-                    Order placed. ID: {submitResult.order?.orderId} | Symbol: {submitResult.order?.symbol} | Executed: {submitResult.order?.executedQty} | Leverage: {submitResult.leverage?.leverage}x
-                  </p>
-                  {submitResult.savedOrder?.riskSetupStatus === 'stored_in_app_db' && (
-                    <p className="mt-1 text-xs text-green-200">
-                      {submitResult.savedOrder?.requestedRisk?.stopLossPrice || submitResult.savedOrder?.requestedRisk?.takeProfitPrice ? 'SL/TP:' : ''}
-                      {submitResult.savedOrder?.requestedRisk?.stopLossPrice ? ` SL ${submitResult.savedOrder.requestedRisk.stopLossPrice}` : ''}
-                      {submitResult.savedOrder?.requestedRisk?.takeProfitPrice ? ` TP ${submitResult.savedOrder.requestedRisk.takeProfitPrice}` : ''}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {liquidationPrice !== null && estimatedQuantity > 0 && (() => {
-                const liqPct = (Number.isFinite(currentPrice) && currentPrice > 0 && Number.isFinite(liquidationPrice) && liquidationPrice > 0)
-                  ? Math.abs(((liquidationPrice - currentPrice) / currentPrice) * 100)
-                  : null;
-                const orderPct = (availableBalance > 0 && Number(usdtAmount) > 0)
-                  ? (Number(usdtAmount) / availableBalance) * 100
-                  : null;
+        {/* ── FAVORITES QUICK-BAR ────────────────────────────────────────────── */}
+        <div className="bg-[#161A1E] border border-[#2B3139] rounded-lg px-3 py-1.5 flex items-center gap-2 overflow-x-auto">
+          <span className="text-[11px] font-semibold text-[#F0B90B] shrink-0 flex items-center gap-1">
+            <span>★</span> Favorites:
+          </span>
+          {favorites.length === 0 ? (
+            <span className="text-[11px] text-[#848E9C]">
+              Click ☆ next to any coin to pin quick-access favorites here.
+            </span>
+          ) : (
+            <div className="flex items-center gap-1.5">
+              {favorites.map((favSym) => {
+                const isActive = favSym === symbol;
+                const s3d = shortlistMap.get(favSym);
                 return (
-                  <div className="rounded-lg border border-orange-500/30 bg-orange-500/10 px-3 py-2 space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] text-gray-400">Est. Liq Price <span className="text-gray-600">(MMR {(liquidationTier.mmr * 100).toFixed(2)}%)</span></span>
-                      <span className="text-sm font-semibold text-orange-300">
-                        {formatTriggerPrice(liquidationPrice)}
-                        {liqPct !== null && (
-                          <span className="text-[10px] text-gray-500 ml-1">({side === 'BUY' ? '▼' : '▲'} {liqPct.toFixed(2)}%)</span>
-                        )}
+                  <div
+                    key={favSym}
+                    onClick={() => setSymbol(favSym)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') setSymbol(favSym);
+                    }}
+                    className={`group flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer transition-colors shrink-0 border ${
+                      isActive
+                        ? 'bg-[#F0B90B]/15 text-[#F0B90B] border-[#F0B90B]/40'
+                        : 'bg-[#0B0E11] text-[#EAECEF] border-[#2B3139] hover:border-[#5E6673]'
+                    }`}
+                  >
+                    <span>{favSym.replace('USDT', '')}</span>
+                    {Number.isFinite(s3d?.change3dPercent) && (
+                      <span className={`text-[10px] tabular-nums ${
+                        s3d.change3dPercent >= 0 ? 'text-[#0ECB81]' : 'text-[#F6465D]'
+                      }`}>
+                        {s3d.change3dPercent >= 0 ? '+' : ''}{s3d.change3dPercent}%
                       </span>
-                    </div>
-                    <div className="border-t border-orange-500/20" />
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] text-gray-400">Order size</span>
-                      <span className="text-[12px] font-semibold text-red-400">
-                        {formatCurrency(Number(usdtAmount) || 0, 2)}
-                        {orderPct !== null && (
-                          <span className="text-[10px] font-normal text-red-500 ml-1">({orderPct.toFixed(1)}% of balance)</span>
-                        )}
-                      </span>
-                    </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => toggleFavorite(favSym, e)}
+                      className="text-[#5E6673] hover:text-[#F6465D] text-[10px] ml-0.5 cursor-pointer"
+                      title="Remove favorite"
+                      aria-label={`Remove ${favSym} from favorites`}
+                    >
+                      ✕
+                    </button>
                   </div>
                 );
-              })()}
+              })}
+            </div>
+          )}
+        </div>
 
-              <div className="grid grid-cols-2 gap-2">
+        {/* ── MAIN 3-COLUMN TERMINAL GRID ─────────────────────────────────────── */}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-2">
+          {/* ── LEFT PANEL: FUTURES COINS LIST (3D RANK + 1H RSI + ALL) ──────── */}
+          <aside className="xl:col-span-3 bg-[#161A1E] border border-[#2B3139] rounded-lg flex flex-col h-[540px] xl:h-[740px] overflow-hidden">
+            {/* Asset Class Tabs */}
+            <div className="px-2.5 pt-2.5 pb-2 border-b border-[#2B3139] flex items-center justify-between gap-1">
+              <div className="flex items-center gap-1 bg-[#0B0E11] p-1 rounded-md w-full">
+                {[
+                  { id: 'crypto', label: 'Crypto' },
+                  { id: 'stocks', label: 'US Stocks' },
+                  { id: 'commodities', label: 'Commodities' },
+                ].map((cls) => (
+                  <button
+                    key={cls.id}
+                    type="button"
+                    onClick={() => {
+                      setAssetClass(cls.id);
+                      if (cls.id !== 'crypto' && (coinsTab === 'rsiBelow30' || coinsTab === 'rsiAbove70')) {
+                        setCoinsTab('threeDay');
+                      }
+                    }}
+                    className={`flex-1 py-1 text-[11px] font-semibold rounded transition-colors cursor-pointer ${
+                      assetClass === cls.id
+                        ? 'bg-[#2B3139] text-[#F0B90B]'
+                        : 'text-[#848E9C] hover:text-[#EAECEF]'
+                    }`}
+                  >
+                    {cls.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Search Input */}
+            <div className="px-2.5 py-2 border-b border-[#2B3139]">
+              <div className="relative">
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search coin, ticker or name..."
+                  className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#F0B90B] rounded-md pl-3 pr-8 py-1.5 text-xs text-white placeholder-[#5E6673] outline-none transition-colors"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#848E9C] hover:text-white text-xs cursor-pointer"
+                    aria-label="Clear search"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+
+              {/* Strategy Filter Tabs */}
+              <div className="mt-2 flex items-center gap-1 overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={() => setCoinsTab('threeDay')}
+                  className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    coinsTab === 'threeDay'
+                      ? 'bg-[#F0B90B]/15 text-[#F0B90B] border border-[#F0B90B]/30'
+                      : 'text-[#848E9C] hover:text-white bg-[#0B0E11]'
+                  }`}
+                >
+                  3D Rank ({assetClassSymbols.length})
+                </button>
+                {assetClass === 'crypto' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setCoinsTab('rsiBelow30')}
+                      className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                        coinsTab === 'rsiBelow30'
+                          ? 'bg-[#0ECB81]/15 text-[#0ECB81] border border-[#0ECB81]/30'
+                          : 'text-[#848E9C] hover:text-white bg-[#0B0E11]'
+                      }`}
+                    >
+                      1h RSI &lt;30 ({rsiBelow30Rows.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCoinsTab('rsiAbove70')}
+                      className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                        coinsTab === 'rsiAbove70'
+                          ? 'bg-[#F6465D]/15 text-[#F6465D] border border-[#F6465D]/30'
+                          : 'text-[#848E9C] hover:text-white bg-[#0B0E11]'
+                      }`}
+                    >
+                      1h RSI &gt;70 ({rsiAbove70Rows.length})
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCoinsTab('favorites')}
+                  className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    coinsTab === 'favorites'
+                      ? 'bg-[#F0B90B]/15 text-[#F0B90B] border border-[#F0B90B]/30'
+                      : 'text-[#848E9C] hover:text-white bg-[#0B0E11]'
+                  }`}
+                >
+                  ★ ({favorites.length})
+                </button>
+              </div>
+            </div>
+
+            {/* Table Header */}
+            <div className="grid grid-cols-12 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#848E9C] border-b border-[#2B3139] bg-[#161A1E]">
+              <div className="col-span-5">Pair / Rank</div>
+              <div className="col-span-3 text-right">Price</div>
+              <div className="col-span-4 text-right">
+                {coinsTab === 'rsiBelow30' || coinsTab === 'rsiAbove70' ? '1h RSI / 24h' : '3D % / RSI'}
+              </div>
+            </div>
+
+            {/* Scrollable Coin Rows */}
+            <div className="flex-1 overflow-y-auto divide-y divide-[#2B3139]/40">
+              {coinsListLoading ? (
+                <div className="p-6 text-center text-xs text-[#848E9C]">
+                  Loading Binance futures markets...
+                </div>
+              ) : activeCoinRows.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[#848E9C]">
+                  No matching futures pairs found.
+                </div>
+              ) : (
+                activeCoinRows.map((row) => {
+                  const isSelected = row.symbol === symbol;
+                  const isFav = favorites.includes(row.symbol);
+                  const has3d = Number.isFinite(row.change3dPercent);
+                  const hasRsi = Number.isFinite(row.rsi1h);
+                  const has24h = Number.isFinite(row.change24hPercent);
+
+                  return (
+                    <div
+                      key={row.symbol}
+                      onClick={() => setSymbol(row.symbol)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') setSymbol(row.symbol);
+                      }}
+                      className={`grid grid-cols-12 items-center px-3 py-2 text-xs cursor-pointer transition-colors border-l-2 ${
+                        isSelected
+                          ? 'bg-[#2B3139]/75 border-l-[#F0B90B]'
+                          : 'border-l-transparent hover:bg-[#1E2329]'
+                      }`}
+                    >
+                      {/* Pair + Star + 3D Rank */}
+                      <div className="col-span-5 flex items-center gap-1.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={(e) => toggleFavorite(row.symbol, e)}
+                          className={`text-xs shrink-0 cursor-pointer ${
+                            isFav ? 'text-[#F0B90B]' : 'text-[#5E6673] hover:text-[#EAECEF]'
+                          }`}
+                          title={isFav ? 'Remove favorite' : 'Add favorite'}
+                        >
+                          {isFav ? '★' : '☆'}
+                        </button>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1">
+                            <span className={`font-semibold truncate ${isSelected ? 'text-[#F0B90B]' : 'text-white'}`}>
+                              {row.baseAsset}
+                            </span>
+                            <span className="text-[10px] text-[#848E9C]">/{row.quoteAsset}</span>
+                          </div>
+                          <div className="flex items-center gap-1 text-[10px] text-[#848E9C] truncate">
+                            {row.rank3d ? (
+                              <span className="text-[#F0B90B]/90 font-medium">3D #{row.rank3d}</span>
+                            ) : row.displayName ? (
+                              <span className="truncate">{row.displayName}</span>
+                            ) : (
+                              <span>Perp</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Last Price */}
+                      <div className="col-span-3 text-right tabular-nums font-medium text-[#EAECEF]">
+                        {row.lastPrice ? formatSmartPrice(row.lastPrice) : '--'}
+                      </div>
+
+                      {/* 3D Change & 1h RSI */}
+                      <div className="col-span-4 text-right tabular-nums flex flex-col items-end gap-0.5">
+                        {coinsTab === 'rsiBelow30' || coinsTab === 'rsiAbove70' ? (
+                          <>
+                            <span className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${getRsiBadgeStyle(row.rsi1h)}`}>
+                              RSI {hasRsi ? row.rsi1h.toFixed(1) : '--'}
+                            </span>
+                            {has24h && (
+                              <span className={`text-[10px] ${row.change24hPercent >= 0 ? 'text-[#0ECB81]' : 'text-[#F6465D]'}`}>
+                                {row.change24hPercent >= 0 ? '+' : ''}{row.change24hPercent}%
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <span className={`font-semibold ${
+                              !has3d
+                                ? 'text-[#5E6673]'
+                                : row.change3dPercent >= 0
+                                  ? 'text-[#0ECB81]'
+                                  : 'text-[#F6465D]'
+                            }`}>
+                              {has3d ? `${row.change3dPercent >= 0 ? '+' : ''}${row.change3dPercent}%` : '--'}
+                            </span>
+                            {hasRsi && (
+                              <span className={`text-[10px] ${
+                                row.rsi1h < 30 ? 'text-[#0ECB81]' : row.rsi1h > 70 ? 'text-[#F6465D]' : 'text-[#848E9C]'
+                              }`}>
+                                RSI {row.rsi1h.toFixed(1)}
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </aside>
+
+          {/* ── CENTER PANEL: TRADINGVIEW CHART + ACCOUNT / MILESTONE STRIP ───── */}
+          <section className="xl:col-span-6 flex flex-col gap-2">
+            {/* Chart Container */}
+            <div className="bg-[#161A1E] border border-[#2B3139] rounded-lg flex flex-col overflow-hidden">
+              {/* Timeframe Toolbar */}
+              <div className="px-3 py-2 border-b border-[#2B3139] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1 overflow-x-auto">
+                  <span className="text-[11px] text-[#848E9C] mr-1.5 font-medium">Time</span>
+                  {CHART_TIMEFRAMES.map((tf) => (
+                    <button
+                      key={tf.value}
+                      type="button"
+                      onClick={() => setChartInterval(tf.value)}
+                      className={`px-2 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                        chartInterval === tf.value
+                          ? 'bg-[#2B3139] text-[#F0B90B]'
+                          : 'text-[#848E9C] hover:text-white'
+                      }`}
+                    >
+                      {tf.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[11px] text-[#848E9C] hidden sm:inline">
+                  BINANCE:{symbol}.P
+                </span>
+              </div>
+
+              {/* TradingView Embed */}
+              <div className="h-[420px] sm:h-[520px] w-full bg-[#161A1E]">
+                <TradingViewChart symbol={symbol} interval={chartInterval} />
+              </div>
+            </div>
+
+            {/* Bottom Cards: Compound Milestone + Futures Account Snapshot */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              {/* Compound Milestone Card */}
+              <div className="bg-[#161A1E] border border-[#2B3139] rounded-lg p-3.5 flex flex-col justify-between gap-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-[#F0B90B]" />
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-[#EAECEF]">
+                      Compound Milestone
+                    </h2>
+                  </div>
+                  {compoundMilestone && (
+                    <span className="text-[11px] font-semibold text-[#F0B90B]">
+                      Trade #{compoundMilestone.nextTradeNumber}
+                    </span>
+                  )}
+                </div>
+
+                {compoundLoading ? (
+                  <p className="text-xs text-[#848E9C]">Loading milestone target...</p>
+                ) : compoundMilestone ? (
+                  <>
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      <div className="bg-[#0B0E11] rounded p-2 border border-[#2B3139]/60">
+                        <div className="text-[10px] text-[#848E9C]">Start</div>
+                        <div className="font-semibold tabular-nums text-white">
+                          {formatCurrency(compoundMilestone.milestoneStartBalance, 2)}
+                        </div>
+                      </div>
+                      <div className="bg-[#0B0E11] rounded p-2 border border-[#2B3139]/60">
+                        <div className="text-[10px] text-[#848E9C]">+2% Target</div>
+                        <div className="font-semibold tabular-nums text-[#0ECB81]">
+                          +{formatCurrency(compoundMilestone.milestoneProfit, 2)}
+                        </div>
+                      </div>
+                      <div className="bg-[#0B0E11] rounded p-2 border border-[#2B3139]/60">
+                        <div className="text-[10px] text-[#848E9C]">Goal End</div>
+                        <div className="font-semibold tabular-nums text-[#F0B90B]">
+                          {formatCurrency(compoundMilestone.milestoneEndBalance, 2)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="h-1.5 w-full rounded-full bg-[#0B0E11] overflow-hidden">
+                        <div
+                          className="h-full bg-[#F0B90B] transition-all"
+                          style={{ width: `${compoundMilestone.progressPercent}%` }}
+                        />
+                      </div>
+                      <div className="mt-1.5 flex items-center justify-between text-[11px] text-[#848E9C]">
+                        <span>{compoundMilestone.progressPercent.toFixed(1)}% of {formatCurrency(compoundMilestone.targetAmount, 0)}</span>
+                        <span>{compoundMilestone.tradesRemaining} trades left</span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={applyCompoundMilestoneTarget}
+                      className="w-full py-1.5 rounded bg-[#F0B90B]/15 hover:bg-[#F0B90B]/25 border border-[#F0B90B]/35 text-xs font-semibold text-[#F0B90B] transition-colors cursor-pointer"
+                    >
+                      Apply Milestone TP (+{formatCurrency(compoundMilestone.milestoneProfit, 2)})
+                    </button>
+                  </>
+                ) : (
+                  <p className="text-xs text-[#848E9C]">Configure compound settings to track milestones.</p>
+                )}
+              </div>
+
+              {/* Futures Account Snapshot */}
+              <div className="bg-[#161A1E] border border-[#2B3139] rounded-lg p-3.5 flex flex-col justify-between gap-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-[#0ECB81]" />
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-[#EAECEF]">
+                      Margin Account
+                    </h2>
+                  </div>
+                  <span className="text-[11px] text-[#848E9C]">Cross Margin</span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="bg-[#0B0E11] rounded p-2 border border-[#2B3139]/60">
+                    <div className="text-[10px] text-[#848E9C]">Wallet Balance</div>
+                    <div className="font-semibold tabular-nums text-white">
+                      {formatCurrency(totalWalletBalance, 2)}
+                    </div>
+                  </div>
+                  <div className="bg-[#0B0E11] rounded p-2 border border-[#2B3139]/60">
+                    <div className="text-[10px] text-[#848E9C]">Available Margin</div>
+                    <div className="font-semibold tabular-nums text-[#0ECB81]">
+                      {formatCurrency(availableBalance, 2)}
+                    </div>
+                  </div>
+                  <div className="bg-[#0B0E11] rounded p-2 border border-[#2B3139]/60">
+                    <div className="text-[10px] text-[#848E9C]">Margin Balance</div>
+                    <div className="font-semibold tabular-nums text-white">
+                      {formatCurrency(totalMarginBalance, 2)}
+                    </div>
+                  </div>
+                  <div className="bg-[#0B0E11] rounded p-2 border border-[#2B3139]/60">
+                    <div className="text-[10px] text-[#848E9C]">Unrealized PnL</div>
+                    <div className={`font-semibold tabular-nums ${
+                      totalUnrealizedProfit >= 0 ? 'text-[#0ECB81]' : 'text-[#F6465D]'
+                    }`}>
+                      {totalUnrealizedProfit >= 0 ? '+' : ''}{formatCurrency(totalUnrealizedProfit, 2)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] text-[#848E9C] pt-1 border-t border-[#2B3139]/60">
+                  <span>Active Open Positions</span>
+                  <span className="font-semibold text-white tabular-nums">
+                    {openPositionCount} / {maxOpenOrders}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* ── RIGHT PANEL: BINANCE ORDER TICKET ─────────────────────────────── */}
+          <aside className="xl:col-span-3 bg-[#161A1E] border border-[#2B3139] rounded-lg p-3.5 flex flex-col justify-between h-fit">
+            <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
+              {/* Top Header */}
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wider text-[#EAECEF]">
+                  Order Entry
+                </span>
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#2B3139] text-[#F0B90B]">
+                  Cross · {leverage}x
+                </span>
+              </div>
+
+              {/* Buy / Long vs Sell / Short */}
+              <div className="grid grid-cols-2 gap-1.5 bg-[#0B0E11] p-1 rounded-md border border-[#2B3139]">
                 <button
                   type="button"
                   onClick={() => setSide('BUY')}
-                  className={`py-2 rounded-lg border font-semibold text-sm transition-colors ${
+                  className={`py-2 rounded text-xs font-bold transition-all cursor-pointer ${
                     side === 'BUY'
-                      ? 'bg-green-500/20 border-green-500 text-green-400'
-                      : 'bg-gray-900 border-gray-700 text-gray-300 hover:bg-gray-800'
+                      ? 'bg-[#0ECB81] text-[#0B0E11] shadow-sm'
+                      : 'text-[#848E9C] hover:text-white'
                   }`}
                 >
                   Buy / Long
@@ -1135,377 +1496,422 @@ export default function NewOrderPage() {
                 <button
                   type="button"
                   onClick={() => setSide('SELL')}
-                  className={`py-2 rounded-lg border font-semibold text-sm transition-colors ${
+                  className={`py-2 rounded text-xs font-bold transition-all cursor-pointer ${
                     side === 'SELL'
-                      ? 'bg-red-500/20 border-red-500 text-red-400'
-                      : 'bg-gray-900 border-gray-700 text-gray-300 hover:bg-gray-800'
+                      ? 'bg-[#F6465D] text-white shadow-sm'
+                      : 'text-[#848E9C] hover:text-white'
                   }`}
                 >
                   Sell / Short
                 </button>
               </div>
 
-              {/* Order type: Market vs Limit */}
-              <div>
-                <label className="text-xs text-gray-400 block mb-1">Order Type</label>
-                <div className="grid grid-cols-2 gap-2">
+              {/* Order Type Tabs */}
+              <div className="flex items-center gap-4 border-b border-[#2B3139] text-xs font-semibold">
+                {['MARKET', 'LIMIT'].map((type) => (
                   <button
+                    key={type}
                     type="button"
-                    onClick={() => setOrderType('MARKET')}
-                    className={`py-2 rounded-lg border font-semibold text-sm transition-colors ${
-                      orderType === 'MARKET'
-                        ? 'bg-blue-500/20 border-blue-500 text-blue-300'
-                        : 'bg-gray-900 border-gray-700 text-gray-300 hover:bg-gray-800'
+                    onClick={() => setOrderType(type)}
+                    className={`pb-2 border-b-2 transition-colors cursor-pointer ${
+                      orderType === type
+                        ? 'border-[#F0B90B] text-[#F0B90B]'
+                        : 'border-transparent text-[#848E9C] hover:text-white'
                     }`}
                   >
-                    Market
+                    {type === 'MARKET' ? 'Market' : 'Limit'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setOrderType('LIMIT')}
-                    className={`py-2 rounded-lg border font-semibold text-sm transition-colors ${
-                      orderType === 'LIMIT'
-                        ? 'bg-blue-500/20 border-blue-500 text-blue-300'
-                        : 'bg-gray-900 border-gray-700 text-gray-300 hover:bg-gray-800'
-                    }`}
-                  >
-                    Limit
-                  </button>
+                ))}
+              </div>
+
+              {/* Leverage Slider & Presets */}
+              <div className="bg-[#0B0E11] border border-[#2B3139] rounded-md p-2.5">
+                <div className="flex items-center justify-between text-xs mb-2">
+                  <span className="text-[#848E9C]">Leverage</span>
+                  <span className="font-bold text-[#F0B90B] tabular-nums">{leverage}x</span>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={125}
+                  value={leverage}
+                  onChange={(e) => setLeverage(Number(e.target.value))}
+                  className="w-full accent-[#F0B90B] cursor-pointer"
+                />
+                <div className="grid grid-cols-6 gap-1 mt-2">
+                  {LEVERAGE_PRESETS.map((lev) => (
+                    <button
+                      key={lev}
+                      type="button"
+                      onClick={() => setLeverage(lev)}
+                      className={`py-1 rounded text-[10px] font-semibold transition-colors cursor-pointer ${
+                        leverage === lev
+                          ? 'bg-[#F0B90B] text-[#0B0E11]'
+                          : 'bg-[#1E2329] text-[#848E9C] hover:text-white'
+                      }`}
+                    >
+                      {lev}x
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              {/* Limit price (only for LIMIT orders) */}
+              {/* Limit Price (if Limit order) */}
               {orderType === 'LIMIT' && (
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs text-gray-400">Limit Price</label>
+                  <div className="flex items-center justify-between text-[11px] text-[#848E9C] mb-1">
+                    <span>Limit Price</span>
                     <button
                       type="button"
-                      onClick={() => { setLimitPrice(String(currentPrice)); setIsLimitPriceEdited(false); }}
-                      className="text-[11px] text-blue-400 hover:text-blue-300"
-                      title="Use current market price"
+                      onClick={() => {
+                        if (currentPrice > 0) {
+                          setIsLimitPriceEdited(false);
+                          setLimitPrice(String(currentPrice));
+                        }
+                      }}
+                      className="text-[#F0B90B] hover:underline cursor-pointer"
                     >
-                      Use market ({currentPrice > 0 ? currentPrice : '—'})
+                      Last ({currentPrice > 0 ? formatSmartPrice(currentPrice, pricePrecision) : '--'})
                     </button>
                   </div>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    value={limitPrice}
-                    onChange={(e) => { setLimitPrice(e.target.value); setIsLimitPriceEdited(true); }}
-                    placeholder="Limit price"
-                    className="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500 tabular-nums"
-                  />
-                  <p className="text-[11px] text-gray-500 mt-1">
-                    Order rests until price reaches your limit. SL/Target apply after it fills.
-                  </p>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={limitPrice}
+                      onChange={(e) => {
+                        setIsLimitPriceEdited(true);
+                        setLimitPrice(e.target.value);
+                      }}
+                      placeholder="0.00"
+                      className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#F0B90B] rounded-md pl-3 pr-14 py-2 text-xs text-white tabular-nums outline-none"
+                    />
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-medium text-[#848E9C]">
+                      USDT
+                    </span>
+                  </div>
                 </div>
               )}
 
+              {/* Margin (USDT) Input + % Slider */}
+              <div>
+                <div className="flex items-center justify-between text-[11px] text-[#848E9C] mb-1">
+                  <span>Margin (Cost)</span>
+                  <span className="tabular-nums">
+                    Avail <strong className="text-white">{formatCurrency(availableBalance, 2)}</strong>
+                  </span>
+                </div>
+                <div className="relative">
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={usdtAmount}
+                    onChange={(e) => setUsdtAmount(e.target.value)}
+                    placeholder="100"
+                    className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#F0B90B] rounded-md pl-3 pr-14 py-2 text-xs text-white tabular-nums outline-none"
+                  />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-medium text-[#848E9C]">
+                    USDT
+                  </span>
+                </div>
+
+                {/* Percentage Slider + Pills */}
+                <div className="mt-2">
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={usdtSliderPct}
+                    onChange={(e) => setAmountByPercent(Number(e.target.value))}
+                    className="w-full accent-[#F0B90B] cursor-pointer"
+                  />
+                  <div className="grid grid-cols-5 gap-1 mt-1">
+                    {BALANCE_PCT_PRESETS.map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => setAmountByPercent(pct)}
+                        className="py-1 rounded bg-[#0B0E11] hover:bg-[#2B3139] border border-[#2B3139] text-[10px] font-medium text-[#848E9C] hover:text-white transition-colors cursor-pointer"
+                      >
+                        {pct}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* TP / SL Section (Optional - Manual) */}
+              <div className="bg-[#0B0E11] border border-[#2B3139] rounded-md p-2.5 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-semibold text-[#EAECEF]">TP / SL (Optional)</span>
+                    {(takeProfitUsdt || stopLossUsdt || takeProfitPriceInput || stopLossPriceInput) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTakeProfitUsdt('');
+                          setStopLossUsdt('');
+                          setTakeProfitPriceInput('');
+                          setStopLossPriceInput('');
+                        }}
+                        className="text-[10px] text-[#848E9C] hover:text-[#F6465D] underline cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 bg-[#161A1E] p-0.5 rounded border border-[#2B3139]">
+                    <button
+                      type="button"
+                      onClick={() => setRiskMode('usdt')}
+                      className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                        riskMode === 'usdt' ? 'bg-[#2B3139] text-[#F0B90B]' : 'text-[#848E9C]'
+                      }`}
+                    >
+                      USDT ($)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRiskMode('price')}
+                      className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                        riskMode === 'price' ? 'bg-[#2B3139] text-[#F0B90B]' : 'text-[#848E9C]'
+                      }`}
+                    >
+                      Price
+                    </button>
+                  </div>
+                </div>
+
+                {/* Take Profit */}
+                <div>
+                  <div className="flex items-center justify-between text-[11px] mb-1">
+                    <span className="text-[#0ECB81] font-medium">Take Profit</span>
+                    <span className="text-[#848E9C] tabular-nums">
+                      Trigger: {takeProfitTriggerPreview ? formatSmartPrice(takeProfitTriggerPreview, pricePrecision) : '--'}
+                    </span>
+                  </div>
+                  {riskMode === 'usdt' ? (
+                    <>
+                      <div className="relative">
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={takeProfitUsdt}
+                          onChange={(e) => setTakeProfitUsdt(e.target.value)}
+                          placeholder="Manual TP in USDT (optional)"
+                          className="w-full bg-[#161A1E] border border-[#2B3139] focus:border-[#0ECB81] rounded px-2.5 py-1.5 text-xs text-white tabular-nums outline-none"
+                        />
+                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-[#848E9C]">USDT</span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1 mt-1">
+                        {TP_NOTIONAL_PRESETS.map((pct) => (
+                          <button
+                            key={pct}
+                            type="button"
+                            onClick={() => setRiskUsdtByPercent('tp', pct)}
+                            className="py-0.5 rounded bg-[#161A1E] hover:bg-[#2B3139] text-[10px] text-[#0ECB81] cursor-pointer"
+                          >
+                            +{pct}%
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={takeProfitPriceInput}
+                      onChange={(e) => setTakeProfitPriceInput(e.target.value)}
+                      placeholder="Manual TP trigger price (optional)"
+                      className="w-full bg-[#161A1E] border border-[#2B3139] focus:border-[#0ECB81] rounded px-2.5 py-1.5 text-xs text-white tabular-nums outline-none"
+                    />
+                  )}
+                </div>
+
+                {/* Stop Loss */}
+                <div>
+                  <div className="flex items-center justify-between text-[11px] mb-1">
+                    <span className="text-[#F6465D] font-medium">Stop Loss</span>
+                    <span className="text-[#848E9C] tabular-nums">
+                      Trigger: {stopLossTriggerPreview ? formatSmartPrice(stopLossTriggerPreview, pricePrecision) : '--'}
+                    </span>
+                  </div>
+                  {riskMode === 'usdt' ? (
+                    <>
+                      <div className="relative">
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={stopLossUsdt}
+                          onChange={(e) => setStopLossUsdt(e.target.value)}
+                          placeholder="Manual SL in USDT (optional)"
+                          className="w-full bg-[#161A1E] border border-[#2B3139] focus:border-[#F6465D] rounded px-2.5 py-1.5 text-xs text-white tabular-nums outline-none"
+                        />
+                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-[#848E9C]">USDT</span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1 mt-1">
+                        {SL_NOTIONAL_PRESETS.map((pct) => (
+                          <button
+                            key={pct}
+                            type="button"
+                            onClick={() => setRiskUsdtByPercent('sl', pct)}
+                            className="py-0.5 rounded bg-[#161A1E] hover:bg-[#2B3139] text-[10px] text-[#F6465D] cursor-pointer"
+                          >
+                            -{pct}%
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={stopLossPriceInput}
+                      onChange={(e) => setStopLossPriceInput(e.target.value)}
+                      placeholder="Manual SL trigger price (optional)"
+                      className="w-full bg-[#161A1E] border border-[#2B3139] focus:border-[#F6465D] rounded px-2.5 py-1.5 text-xs text-white tabular-nums outline-none"
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* Highlighted Notional Value & Order Summary */}
+              <div className="bg-[#F0B90B]/10 border border-[#F0B90B]/35 rounded-md px-3 py-2.5 flex items-center justify-between">
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#F0B90B]">
+                    Notional Value
+                  </div>
+                  <div className="text-[10px] text-[#848E9C]">
+                    {usdtAmount || 0} USDT × {leverage}x
+                  </div>
+                </div>
+                <div className="text-xl sm:text-2xl font-extrabold text-[#F0B90B] tabular-nums tracking-tight">
+                  {formatCurrency(notionalValue, 2)}
+                </div>
+              </div>
+
+              <div className="border-t border-[#2B3139] pt-2 flex flex-col gap-1.5 text-[11px]">
+                <div className="flex justify-between">
+                  <span className="text-[#848E9C]">Est. Quantity</span>
+                  <span className="font-semibold text-white tabular-nums">
+                    {estimatedQuantity > 0 ? `${estimatedQuantity} ${selectedSymbol?.baseAsset || ''}` : '--'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#848E9C]">Est. Liq. Price</span>
+                  <span className="font-semibold text-[#F0B90B] tabular-nums">
+                    {liquidationPrice ? formatSmartPrice(liquidationPrice, pricePrecision) : '--'}
+                  </span>
+                </div>
+                {riskRewardRatio && (
+                  <div className="flex justify-between">
+                    <span className="text-[#848E9C]">Risk / Reward</span>
+                    <span className="font-semibold text-[#EAECEF] tabular-nums">1 : {riskRewardRatio}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Error / Success Messages */}
+              {submitError && (
+                <div className="p-2.5 rounded bg-[#F6465D]/15 border border-[#F6465D]/40 text-xs text-[#F6465D]">
+                  {submitError}
+                </div>
+              )}
+
+              {submitResult && (
+                <div className="p-2.5 rounded bg-[#0ECB81]/15 border border-[#0ECB81]/40 text-xs text-[#0ECB81] space-y-1">
+                  <div className="font-semibold">Order Placed Successfully</div>
+                  <div className="text-[11px] text-[#EAECEF]">
+                    ID: {submitResult.order?.orderId} · {submitResult.order?.symbol} · Qty: {submitResult.order?.executedQty} · {submitResult.leverage?.leverage}x
+                  </div>
+                  {(submitResult.savedOrder?.requestedRisk?.stopLossPrice || submitResult.savedOrder?.requestedRisk?.takeProfitPrice) && (
+                    <div className="text-[11px] text-[#848E9C]">
+                      {submitResult.savedOrder.requestedRisk.stopLossPrice ? `SL: ${submitResult.savedOrder.requestedRisk.stopLossPrice} ` : ''}
+                      {submitResult.savedOrder.requestedRisk.takeProfitPrice ? `TP: ${submitResult.savedOrder.requestedRisk.takeProfitPrice}` : ''}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Submit Button */}
               <button
                 type="submit"
-                disabled={submitting || symbolsLoading}
-                className={`w-full py-2.5 rounded-lg font-semibold disabled:opacity-50 disabled:cursor-not-allowed text-white ${
+                disabled={submitting || openPositionCount >= maxOpenOrders}
+                className={`w-full py-2.5 rounded-md text-xs font-bold tracking-wide transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                   side === 'BUY'
-                    ? 'bg-green-600 hover:bg-green-500'
-                    : 'bg-red-600 hover:bg-red-500'
+                    ? 'bg-[#0ECB81] hover:bg-[#0BB574] text-[#0B0E11]'
+                    : 'bg-[#F6465D] hover:bg-[#E03B50] text-white'
                 }`}
               >
                 {submitting
-                  ? 'Executing Order...'
-                  : `${side === 'BUY' ? 'Buy' : 'Sell'} ${orderType === 'LIMIT' ? 'Limit' : 'Market'}`}
+                  ? 'Placing Order...'
+                  : openPositionCount >= maxOpenOrders
+                    ? `Max Positions (${openPositionCount}/${maxOpenOrders})`
+                    : `${side === 'BUY' ? 'Buy / Long' : 'Sell / Short'} ${symbol}`}
               </button>
-
-              <div className="rounded-lg border border-gray-700 bg-gray-900 px-3 py-2">
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <p className="text-xs text-gray-300 font-medium">Compound Trading Goal</p>
-                  <span className="text-[11px] px-2 py-0.5 rounded bg-blue-500/20 text-blue-300">2% per trade</span>
-                </div>
-
-                {compoundLoading ? (
-                  <p className="text-xs text-gray-500">Loading compound milestones...</p>
-                ) : compoundMilestone ? (
-                  <>
-                    <div className="grid grid-cols-2 gap-2 text-xs">
-                      <div>
-                        <p className="text-gray-400">Milestone Trade</p>
-                        <p className="text-white font-medium">#{compoundMilestone.nextTradeNumber}</p>
-                      </div>
-                      <div>
-                        <p className="text-gray-400">Target (This Trade)</p>
-                        <p className="text-green-300 font-medium">
-                          +{Number.isFinite(milestoneTargetDisplayUsdt)
-                            ? formatCurrency(milestoneTargetDisplayUsdt, 2)
-                            : '--'}
-                        </p>
-                        {isCustomMilestoneTarget && Number.isFinite(compoundMilestoneTargetUsdt) && (
-                          <p className="text-[10px] text-gray-500">Default {formatCurrency(compoundMilestoneTargetUsdt, 2)}</p>
-                        )}
-                      </div>
-                      <div>
-                        <p className="text-gray-400">Milestone Start</p>
-                        <p className="text-white font-medium">{formatCurrency(compoundMilestone.milestoneStartBalance, 2)}</p>
-                      </div>
-                      <div>
-                        <p className="text-gray-400">Next Balance</p>
-                        <p className="text-blue-300 font-medium">{formatCurrency(compoundMilestone.milestoneEndBalance, 2)}</p>
-                      </div>
-                    </div>
-
-                    <div className="mt-2 h-1.5 rounded bg-gray-800 overflow-hidden">
-                      <div className="h-full bg-blue-400" style={{ width: `${compoundMilestone.progressPercent}%` }} />
-                    </div>
-
-                    <div className="mt-1 flex items-center justify-between text-[11px] text-gray-500">
-                      <span>{compoundMilestone.progressPercent.toFixed(1)}% to {formatCurrency(compoundMilestone.targetAmount, 0)}</span>
-                      <span>{compoundMilestone.tradesRemaining} trades left</span>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={applyCompoundMilestoneTarget}
-                      className="mt-2 w-full py-1 rounded-md border border-gray-700 text-xs text-blue-300 hover:bg-gray-800"
-                    >
-                      Use Milestone Target (+{formatCurrency(compoundMilestone.milestoneProfit, 2)})
-                    </button>
-                  </>
-                ) : (
-                  <p className="text-xs text-gray-500">Compound milestone unavailable. Load wallet balance first.</p>
-                )}
-
-                {compoundError && (
-                  <p className="text-[11px] text-yellow-300 mt-2">{compoundError}</p>
-                )}
-              </div>
-
             </form>
-          </div>
-        </section>
+          </aside>
+        </div>
 
-        <section className="bg-gray-800/50 rounded-xl border border-gray-700 p-4 md:p-6">
-          <h2 className="text-lg font-semibold text-white mb-3">Futures Coins List</h2>
-
-          {/* Asset-class tabs: Crypto (default) · US Stocks · Commodities */}
-          <div className="grid grid-cols-3 gap-2 mb-3">
-            {[
-              { id: 'crypto', label: '🪙 Crypto', color: 'blue' },
-              { id: 'stocks', label: '📈 US Stocks', color: 'emerald' },
-              { id: 'commodities', label: '🥇 Commodities', color: 'amber' },
-            ].map((t) => {
-              const active = assetClass === t.id;
-              const activeCls = {
-                blue: 'border-blue-500 bg-blue-500/20 text-blue-300',
-                emerald: 'border-emerald-500 bg-emerald-500/20 text-emerald-300',
-                amber: 'border-amber-500 bg-amber-500/20 text-amber-300',
-              }[t.color];
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => { setAssetClass(t.id); setSearch(''); }}
-                  className={`rounded-lg border px-2 py-2 text-xs font-semibold transition-colors ${
-                    active ? activeCls : 'border-gray-700 bg-gray-900 text-gray-300 hover:bg-gray-800'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Crypto strategy sub-tabs (only for the Crypto asset class) */}
-          {assetClass === 'crypto' && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-3">
+        {/* ── RUNNING ORDERS & POSITIONS BELOW TERMINAL ──────────────────────── */}
+        <section className="bg-[#161A1E] border border-[#2B3139] rounded-lg overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-[#2B3139] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setCoinsTab('threeDay')}
-                className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                  coinsTab === 'threeDay'
-                    ? 'border-blue-500 bg-blue-500/20 text-blue-300'
-                    : 'border-gray-700 bg-gray-900 text-gray-300 hover:bg-gray-800'
+                onClick={() => setRunningTab('positions')}
+                className={`px-3 py-1.5 rounded text-xs font-semibold transition-colors cursor-pointer ${
+                  runningTab === 'positions'
+                    ? 'bg-[#2B3139] text-[#F0B90B]'
+                    : 'text-[#848E9C] hover:text-white'
                 }`}
               >
-                3D Rank
+                Running Positions ({runningPositions.length})
               </button>
               <button
                 type="button"
-                onClick={() => setCoinsTab('rsiBelow30')}
-                className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                  coinsTab === 'rsiBelow30'
-                    ? 'border-yellow-500 bg-yellow-500/20 text-yellow-300'
-                    : 'border-gray-700 bg-gray-900 text-gray-300 hover:bg-gray-800'
+                onClick={() => setRunningTab('orders')}
+                className={`px-3 py-1.5 rounded text-xs font-semibold transition-colors cursor-pointer ${
+                  runningTab === 'orders'
+                    ? 'bg-[#2B3139] text-[#F0B90B]'
+                    : 'text-[#848E9C] hover:text-white'
                 }`}
               >
-                1H RSI Below 30
-              </button>
-              <button
-                type="button"
-                onClick={() => setCoinsTab('rsiAbove70')}
-                className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                  coinsTab === 'rsiAbove70'
-                    ? 'border-orange-500 bg-orange-500/20 text-orange-300'
-                    : 'border-gray-700 bg-gray-900 text-gray-300 hover:bg-gray-800'
-                }`}
-              >
-                1H RSI Above 70
+                Open Orders ({openOrdersList.length})
               </button>
             </div>
-          )}
-
-          <p className="text-xs text-gray-400 mb-3">
-            {assetClass === 'stocks'
-              ? 'Tokenized US stocks & ETFs — trade as perpetual futures, same flow as crypto.'
-              : assetClass === 'commodities'
-                ? 'Commodities on Binance: gold, silver, crude, natural gas, copper and more.'
-                : coinsTab === 'threeDay'
-                  ? '3-day percentage ranking (positive to negative)'
-                  : coinsTab === 'rsiBelow30'
-                    ? 'Strategy scan: 1-hour RSI below 30, ranked by strongest oversold signal.'
-                    : 'Strategy scan: 1-hour RSI above 70, ranked by strongest overbought signal.'}
-          </p>
-
-          <input
-            type="text"
-            placeholder={
-              assetClass === 'stocks'
-                ? 'Search stock (AAPL, NVDA, name...)'
-                : assetClass === 'commodities'
-                  ? 'Search commodity...'
-                  : coinsTab === 'threeDay'
-                    ? 'Search symbol or coin...'
-                    : 'Search RSI scan results...'
-            }
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-white mb-3 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-          />
-
-          <div className="text-xs text-gray-400 mb-2">
-            {search.trim()
-              ? `Search results: ${activeCoinRows.length} / ${activeTabBaseCount}`
-              : assetClass !== 'crypto'
-                ? `${assetClass === 'stocks' ? 'Stocks' : 'Commodities'}: ${coinsListRows.length}`
-                : coinsTab === 'threeDay'
-                  ? `All symbols: ${coinsListRows.length} (ranked by 3-day positive movers first)`
-                  : `RSI matches: ${activeTabBaseCount} (scan universe: ${rsiScanData?.scannedCount || 0} symbols)`}
+            <button
+              type="button"
+              onClick={handleRefreshRunning}
+              className="px-3 py-1 rounded bg-[#0B0E11] hover:bg-[#2B3139] border border-[#2B3139] text-[11px] font-medium text-[#EAECEF] transition-colors cursor-pointer"
+            >
+              Refresh Orders
+            </button>
           </div>
 
-          {symbolsError && (
-            <div className="bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2 text-red-300 text-sm mb-3">
-              {symbolsError}
-            </div>
-          )}
-
-          {coinsTab === 'threeDay' && shortlistError && (
-            <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-lg px-3 py-2 text-yellow-300 text-sm mb-3">
-              {shortlistError}
-            </div>
-          )}
-
-          {coinsTab !== 'threeDay' && rsiScanError && (
-            <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-lg px-3 py-2 text-yellow-300 text-sm mb-3">
-              {rsiScanError}
-            </div>
-          )}
-
-          <div className="max-h-[520px] overflow-y-auto rounded-lg border border-gray-700 divide-y divide-gray-700">
-            {coinsListLoading && (
-              <div className="p-4 text-gray-400 text-sm">
-                {coinsTab === 'threeDay' ? 'Loading futures symbols...' : 'Scanning 1h RSI across top futures coins...'}
-              </div>
+          <div className="p-3">
+            {runningTab === 'positions' ? (
+              <FuturesPositions
+                positions={runningPositions}
+                onRefresh={handleRefreshRunning}
+                pendingOrders={openOrdersList}
+                onSelectSymbol={handleSelectSymbolFromRunning}
+              />
+            ) : (
+              <PendingOrders
+                onRefresh={handleRefreshRunning}
+                onSelectSymbol={handleSelectSymbolFromRunning}
+              />
             )}
-
-            {!coinsListLoading && activeCoinRows.length === 0 && (
-              <div className="p-4 text-gray-400 text-sm">No symbols found.</div>
-            )}
-
-            {!coinsListLoading && activeCoinRows.map((item, index) => (
-              <button
-                type="button"
-                key={item.symbol}
-                onClick={() => setSymbol(item.symbol)}
-                className={`w-full text-left px-3 py-2 hover:bg-gray-700/40 transition-colors ${
-                  symbol === item.symbol ? 'bg-blue-500/20' : ''
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-xs text-gray-500 w-6">#{index + 1}</span>
-                    <span className="text-white font-medium truncate">{item.symbol}</span>
-                    {item.displayName && (
-                      <span className="text-xs text-gray-400 truncate">{item.displayName}</span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {assetClass !== 'crypto' ? (
-                      <span className="text-xs font-semibold text-gray-400">Trade →</span>
-                    ) : coinsTab === 'threeDay' ? (
-                      <span className={`text-xs font-semibold ${
-                        Number.isFinite(item.change3dPercent) && item.change3dPercent > 0
-                          ? 'text-green-400'
-                          : 'text-gray-500'
-                      }`}>
-                        {Number.isFinite(item.change3dPercent)
-                          ? `${item.change3dPercent > 0 ? '+' : ''}${item.change3dPercent.toFixed(2)}%`
-                          : '--'}
-                      </span>
-                    ) : (
-                      <>
-                        <span className={`text-xs font-semibold ${
-                          coinsTab === 'rsiBelow30' ? 'text-yellow-300' : 'text-orange-300'
-                        }`}>
-                          RSI {Number.isFinite(item.rsi1h) ? item.rsi1h.toFixed(2) : '--'}
-                        </span>
-                        <span className={`text-xs font-semibold ${
-                          Number.isFinite(item.change24hPercent) && item.change24hPercent >= 0
-                            ? 'text-green-400'
-                            : 'text-red-400'
-                        }`}>
-                          {Number.isFinite(item.change24hPercent)
-                            ? `${item.change24hPercent >= 0 ? '+' : ''}${item.change24hPercent.toFixed(2)}%`
-                            : '--'}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </button>
-            ))}
           </div>
         </section>
       </div>
-
-      <section className="mt-4 md:mt-6 bg-gray-800/50 rounded-xl border border-gray-700 p-4 md:p-6">
-        <h2 className="text-lg font-semibold text-white mb-3">Futures Account Snapshot</h2>
-        {accountError ? (
-          <p className="text-red-400 text-sm">{accountError}</p>
-        ) : accountLoading ? (
-          <p className="text-gray-400 text-sm">Loading account...</p>
-        ) : (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <div className="bg-gray-900 rounded-lg p-3 border border-gray-700">
-              <p className="text-gray-400 text-xs">Wallet</p>
-              <p className="text-white font-semibold">{formatCurrency(accountData?.totalWalletBalance || 0)}</p>
-            </div>
-            <div className="bg-gray-900 rounded-lg p-3 border border-gray-700">
-              <p className="text-gray-400 text-xs">Available</p>
-              <p className="text-white font-semibold">{formatCurrency(accountData?.availableBalance || 0)}</p>
-            </div>
-            <div className="bg-gray-900 rounded-lg p-3 border border-gray-700">
-              <p className="text-gray-400 text-xs">Unrealized PnL</p>
-              <p className={`font-semibold ${(accountData?.totalUnrealizedProfit || 0) >= 0 ? 'text-green-400' : 'text-red-400'}`}>
-                {formatCurrency(accountData?.totalUnrealizedProfit || 0)}
-              </p>
-            </div>
-            <div className="bg-gray-900 rounded-lg p-3 border border-gray-700">
-              <p className="text-gray-400 text-xs">Margin Balance</p>
-              <p className="text-white font-semibold">{formatNumber(accountData?.totalMarginBalance || 0)}</p>
-            </div>
-          </div>
-        )}
-      </section>
-
     </div>
   );
 }

@@ -10,8 +10,6 @@ import {
   setFuturesLeverage,
   placeFuturesMarketOrder,
   placeFuturesLimitOrder,
-  placeBulkFuturesMarketOrders,
-  closePositionsBySymbols,
   placeFuturesExitOrders,
   cancelFuturesExitOrders,
   cancelFuturesOrder,
@@ -26,12 +24,6 @@ import {
   listStoredOrders,
   updateStoredRisk,
 } from '@/lib/order-db';
-import {
-  registerBasket,
-  listActiveBaskets,
-  updateBasket,
-  removeSymbolsFromBasket,
-} from '@/lib/bulk-basket-db';
 import {
   MAX_SL_CHANGES,
   getSlChanges,
@@ -205,13 +197,13 @@ export async function GET(request) {
       const symbol = searchParams.get('symbol');
       const limit = searchParams.get('limit') || '100';
       data = await listStoredOrders({ symbol, limit });
-    } else if (type === 'baskets') {
-      // Active server-side bulk baskets (managed by the standalone watcher).
-      data = await listActiveBaskets();
     } else {
-      // Full positions snapshot — the heaviest call. Cache 3s so 10 viewers
-      // share one Binance fetch instead of each hitting the exchange.
-      data = await cachedFetch('snapshot', 3, () => loadFuturesSnapshot());
+      // Full positions snapshot — cache 3s for background polls, or bypass
+      // when fresh=1 is requested right after an order/close.
+      const fresh = searchParams.get('fresh') === '1';
+      data = fresh
+        ? await loadFuturesSnapshot()
+        : await cachedFetch('snapshot', 3, () => loadFuturesSnapshot());
     }
 
     const apiWeight = getApiWeight();
@@ -437,73 +429,9 @@ export async function POST(request) {
         : String(side).toUpperCase() === 'SHORT' ? 'SELL'
         : String(side).toUpperCase();
 
-      // ── Stop-loss lock (set once + up to 2 modifications, then locked) ────
-      // The exchange is the source of truth for the current SL. We also keep a
-      // per-position counter in Redis of how many times the SL has been written.
-      // The SL may be written up to MAX_SL_CHANGES times (initial set + 2
-      // modifications). After that it locks: any attempt to change it is ignored
-      // and the existing SL is re-placed as-is. The take-profit is always
-      // editable. The counter resets when a new position is opened (see
-      // openPosition → resetSlChanges).
-      const sideUpper = String(side).toUpperCase();
-      let existingSL = null;
-      try {
-        const positionsNow = await getFuturesPositions();
-        const existing = (positionsNow || []).find(
-          (p) => String(p.symbol).toUpperCase() === String(symbol).toUpperCase()
-            && String(p.side).toUpperCase() === sideUpper,
-        );
-        existingSL = existing && Number(existing.stopLossPrice) > 0
-          ? Number(existing.stopLossPrice)
-          : null;
-      } catch (err) {
-        // If we can't verify the current SL, abort rather than risk the blind
-        // cancel+replace below dropping an SL. Fail closed.
-        console.error('[updateRisk] Could not verify existing SL; aborting:', err.message);
-        return NextResponse.json({
-          error: 'Could not verify the current stop loss. Try again — no changes were made.',
-        }, { status: 503 });
-      }
-
-      const slChanges = await getSlChanges(symbol, sideUpper);
-      const slLocked = slChanges >= MAX_SL_CHANGES;
-      // A "change" is requested when the client sent an SL value that differs
-      // from the one currently on the exchange.
-      const slChangeRequested = parsedSL !== null
-        && (existingSL === null || Number(parsedSL) !== existingSL);
-
-      // Risk-reduction rule: each SL modification must REDUCE the loss (move the
-      // SL tighter / closer to entry), never widen it. A tighter SL is a higher
-      // price for a LONG and a lower price for a SHORT.
-      if (slChangeRequested && existingSL !== null) {
-        const tighterOk = sideUpper === 'LONG'
-          ? Number(parsedSL) > existingSL   // LONG: new SL must be higher (nearer entry)
-          : Number(parsedSL) < existingSL;  // SHORT: new SL must be lower (nearer entry)
-        if (!tighterOk) {
-          return NextResponse.json({
-            error: `Stop loss can only be tightened to reduce the loss. For a ${sideUpper}, the new SL must be ${sideUpper === 'LONG' ? 'higher' : 'lower'} than the current ${existingSL} (smaller loss), not wider.`,
-          }, { status: 400 });
-        }
-      }
-
-      let effectiveSL = parsedSL;
-      let willCountSlWrite = false;
-
-      if (slLocked) {
-        // Locked → keep the existing SL exactly, ignore any requested change.
-        effectiveSL = existingSL;
-        if (slChangeRequested) {
-          console.warn(`[updateRisk] SL for ${symbol} ${sideUpper} is LOCKED after ${slChanges} changes; ignoring change to ${parsedSL}.`);
-        }
-      } else if (slChangeRequested) {
-        // Allowed change within the limit → apply it and count this write.
-        effectiveSL = parsedSL;
-        willCountSlWrite = true;
-      } else {
-        // No SL change requested → preserve whatever is currently set so the
-        // cancel+replace doesn't drop it.
-        effectiveSL = existingSL;
-      }
+      // Apply the user's SL and TP exactly as submitted (if SL is blank/null,
+      // cancel any existing SL and save no SL).
+      const effectiveSL = parsedSL;
 
       // Exchange is the source of truth: cancel any existing SL/TP orders and
       // place the new ones on Binance so getFuturesPositions() reads them back.
@@ -517,12 +445,6 @@ export async function POST(request) {
           stopLossPrice: effectiveSL,
           takeProfitPrice: parsedTP,
         });
-      }
-
-      // Count this SL write only after it was placed successfully.
-      let slChangesNow = slChanges;
-      if (willCountSlWrite) {
-        try { slChangesNow = await incrementSlChanges(symbol, sideUpper); } catch { /* ignore */ }
       }
 
       // Keep the local record in sync (used only as a fallback / audit trail).
@@ -541,9 +463,9 @@ export async function POST(request) {
           saved,
           riskOrders,
           cancelledOrderIds,
-          slChanges: slChangesNow,
-          slChangesRemaining: Math.max(0, MAX_SL_CHANGES - slChangesNow),
-          slLocked: slChangesNow >= MAX_SL_CHANGES,
+          slChanges: 0,
+          slChangesRemaining: MAX_SL_CHANGES,
+          slLocked: false,
         },
       });
     }
@@ -575,85 +497,6 @@ export async function POST(request) {
       const result = await cancelFuturesOrder(symbol, orderId);
       await invalidateFuturesCaches();
       return NextResponse.json({ success: true, data: result });
-    }
-
-    if (action === 'bulkOpen') {
-      // Open 3-5 futures legs in one shot. Body:
-      //   { legs: [{ symbol, side, quantity, leverage }],
-      //     targetUsdt, stopUsdt, armed }
-      // Filled legs are registered as a server-side basket so the standalone
-      // watcher can auto-exit them 24/7, independent of the browser.
-      const legs = Array.isArray(body.legs) ? body.legs : [];
-      if (legs.length < 1) {
-        return NextResponse.json({ error: 'legs must contain at least one order' }, { status: 400 });
-      }
-      if (legs.length > 5) {
-        return NextResponse.json({ error: 'A bulk scalp supports at most 5 coins' }, { status: 400 });
-      }
-
-      const result = await placeBulkFuturesMarketOrders(legs);
-      await invalidateFuturesCaches();
-
-      // Register the successfully-filled legs as a monitored basket.
-      let basket = null;
-      const filled = (result.results || []).filter((r) => r.ok);
-      if (filled.length > 0) {
-        try {
-          const entrySide = String(filled[0].side || '').toUpperCase();
-          const posSide = entrySide === 'BUY' ? 'LONG' : 'SHORT';
-          basket = await registerBasket({
-            side: posSide,
-            symbols: filled.map((r) => r.symbol),
-            targetUsdt: body.targetUsdt,
-            stopUsdt: body.stopUsdt,
-            armed: body.armed !== false,
-          });
-        } catch (err) {
-          console.error('Failed to register bulk basket for server-side watch:', err.message);
-        }
-      }
-
-      return NextResponse.json({ success: true, data: { ...result, basket } });
-    }
-
-    if (action === 'bulkClose') {
-      // Close a specific set of positions in one shot. Body:
-      //   { symbols: [...], basketId? }
-      // Empty/absent symbols closes every open position. If basketId is given,
-      // the closed symbols are removed from that server-side basket too.
-      const symbols = Array.isArray(body.symbols) ? body.symbols : [];
-      const result = await closePositionsBySymbols(symbols);
-      await invalidateFuturesCaches();
-
-      // Clear the closed symbols from the server-side basket, if provided.
-      if (body.basketId) {
-        try {
-          await removeSymbolsFromBasket(body.basketId, symbols);
-        } catch (err) {
-          console.error('Failed to update basket after bulkClose:', err.message);
-        }
-      }
-
-      return NextResponse.json({ success: true, data: result });
-    }
-
-    if (action === 'listBaskets') {
-      const baskets = await listActiveBaskets();
-      return NextResponse.json({ success: true, data: baskets });
-    }
-
-    if (action === 'updateBasket') {
-      // Update thresholds / armed state on a server-side basket.
-      // Body: { basketId, targetUsdt?, stopUsdt?, armed? }
-      if (!body.basketId) {
-        return NextResponse.json({ error: 'basketId is required' }, { status: 400 });
-      }
-      const patch = {};
-      if (body.targetUsdt !== undefined) patch.targetUsdt = body.targetUsdt;
-      if (body.stopUsdt !== undefined) patch.stopUsdt = body.stopUsdt;
-      if (body.armed !== undefined) patch.armed = body.armed;
-      const updated = await updateBasket(body.basketId, patch);
-      return NextResponse.json({ success: true, data: updated });
     }
 
     if (action === 'closeAll') {

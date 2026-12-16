@@ -15,6 +15,14 @@ import ChangePasswordForm from '@/components/ChangePasswordForm';
 // Field definitions drive the form so it stays in sync with the settings model.
 const FIELDS = [
   {
+    key: 'startingBalance',
+    label: 'Starting Balance',
+    unit: 'USD',
+    step: '10',
+    min: 0,
+    help: 'Initial balance for the Goal Tracker ladder (0 = use current/saved balance).',
+  },
+  {
     key: 'goalTarget',
     label: 'Goal Target',
     unit: 'USD',

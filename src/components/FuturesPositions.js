@@ -13,7 +13,7 @@ function formatRiskValueRounded(value) {
 }
 
 // Accept pendingOrders prop
-export default function FuturesPositions({ positions, onRefresh, pendingOrders = [] }) {
+export default function FuturesPositions({ positions, onRefresh, pendingOrders = [], onSelectSymbol }) {
   const [closing, setClosing] = useState(null);
   const [partialCloseSymbol, setPartialCloseSymbol] = useState(null);
   const [partialClosePct, setPartialClosePct] = useState(25);
@@ -111,24 +111,14 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
     const entry = parseFloat(position.entryPrice);
     if (!qty || !entry) return;
 
-    // Stop loss may be set once and modified up to 2 more times, then it locks.
-    // The server tracks the count and exposes position.slLocked. When locked,
-    // preserve the existing trigger exactly (the server re-places it) and ignore
-    // any SL input. The take-profit stays editable regardless.
-    const slLocked = !!position.slLocked;
-
-    let slPrice = slLocked && position.stopLossPrice ? Number(position.stopLossPrice) : null;
+    let slPrice = null;
     let tpPrice = null;
 
     if (editRiskMode === 'price') {
       // Direct price entry.
       const slp = parseFloat(editSLPrice);
       const tpp = parseFloat(editTPPrice);
-      if (!slLocked && editSLPrice !== '' && !isNaN(slp) && slp > 0) {
-        // Allow the SL on EITHER side of entry — above entry (LONG) / below
-        // entry (SHORT) locks in profit (break-even+). The only invalid case is
-        // a stop already past the current mark price, which would trigger the
-        // instant the order is placed.
+      if (editSLPrice !== '' && !isNaN(slp) && slp > 0) {
         const mark = parseFloat(position.markPrice) || entry;
         const wouldTriggerNow = position.side === 'LONG' ? slp >= mark : slp <= mark;
         if (wouldTriggerNow) {
@@ -149,9 +139,7 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
       // USDT risk amount → price.
       const slUsdt = parseFloat(editSLUsdt);
       const tpUsdt = parseFloat(editTPUsdt);
-      if (!slLocked && editSLUsdt !== '' && !isNaN(slUsdt) && slUsdt > 0) {
-        // editSLProfit=false → SL is a LOSS below entry (LONG) / above (SHORT).
-        // editSLProfit=true  → SL LOCKS PROFIT above entry (LONG) / below (SHORT).
+      if (editSLUsdt !== '' && !isNaN(slUsdt) && slUsdt > 0) {
         const dir = position.side === 'LONG'
           ? (editSLProfit ? 1 : -1)
           : (editSLProfit ? -1 : 1);
@@ -160,7 +148,6 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
           setEditRiskError('Stop loss USDT value is too large for this position.');
           return;
         }
-        // A profit-lock stop can't sit past the current price (would trigger now).
         const mark = parseFloat(position.markPrice) || entry;
         const wouldTriggerNow = position.side === 'LONG' ? slPrice >= mark : slPrice <= mark;
         if (editSLProfit && wouldTriggerNow) {
@@ -176,18 +163,6 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
           setEditRiskError('Target USDT value is too large for this position.');
           return;
         }
-      }
-    }
-
-    // Risk-reduction rule: a changed SL may only be TIGHTENED (smaller loss),
-    // never widened. Tighter = higher price for LONG, lower price for SHORT.
-    const existingSLPrice = position.stopLossPrice ? Number(position.stopLossPrice) : null;
-    if (!slLocked && slPrice !== null && existingSLPrice !== null && slPrice !== existingSLPrice) {
-      const tighterOk = position.side === 'LONG' ? slPrice > existingSLPrice : slPrice < existingSLPrice;
-      if (!tighterOk) {
-        const curLoss = Math.abs((position.side === 'LONG' ? entry - existingSLPrice : existingSLPrice - entry) * qty);
-        setEditRiskError(`Stop loss can only be tightened (smaller loss). Current SL risks ${curLoss.toFixed(2)} USDT — the new SL must reduce that, not increase it.`);
-        return;
       }
     }
 
@@ -284,8 +259,7 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
         throw new Error(data.error || 'Failed to close position');
       }
 
-      alert(`Position closed successfully!`);
-      if (onRefresh) onRefresh();
+      if (onRefresh) await onRefresh();
     } catch (error) {
       alert(`Error: ${error.message}`);
     } finally {
@@ -437,7 +411,18 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
             <div className="flex justify-between items-start mb-2">
               <div className="flex items-center gap-2">
                 <div className={`w-2 h-2 rounded-full ${position.side === 'LONG' ? 'bg-green-500' : 'bg-red-500'}`} />
-                <span className="font-medium text-white text-lg">{position.symbol}</span>
+                {onSelectSymbol ? (
+                  <button
+                    type="button"
+                    onClick={() => onSelectSymbol(position.symbol)}
+                    className="font-medium text-white hover:text-[#F0B90B] hover:underline text-lg cursor-pointer transition-colors"
+                    title={`Load ${position.symbol} chart`}
+                  >
+                    {position.symbol}
+                  </button>
+                ) : (
+                  <span className="font-medium text-white text-lg">{position.symbol}</span>
+                )}
                 <span className={`px-2 py-0.5 rounded text-xs font-semibold ${
                   position.side === 'LONG' 
                     ? 'bg-green-500/20 text-green-400' 
@@ -558,7 +543,7 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
                 <div className="mt-2 rounded-lg border border-orange-500/40 bg-gray-900 p-3 space-y-2">
                   <div className="flex items-center justify-between">
                     <p className="text-xs text-gray-400 font-semibold">
-                      {position.slLocked ? 'Edit Target (SL locked)' : 'Edit Target / SL'}
+                      Edit Target / SL
                     </p>
                     <div className="flex gap-1 bg-gray-800 border border-gray-700 rounded-lg p-0.5">
                       <button type="button" onClick={() => setEditRiskMode('usdt')}
@@ -567,15 +552,9 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
                         className={`px-2 py-0.5 rounded text-[10px] font-medium ${editRiskMode === 'price' ? 'bg-orange-600 text-white' : 'text-gray-400'}`}>Price</button>
                     </div>
                   </div>
-                  {position.slLocked ? (
-                    <p className="text-[10px] text-gray-500">
-                      🔒 Stop loss is locked (changed 3 times). You can still adjust the target.
-                    </p>
-                  ) : (
-                    <p className="text-[10px] text-gray-500">
-                      Stop loss can be changed {position.slChangesRemaining ?? 3} more time{(position.slChangesRemaining ?? 3) === 1 ? '' : 's'}, then it locks. Each change must reduce the loss (tighter SL only).
-                    </p>
-                  )}
+                  <p className="text-[10px] text-gray-500">
+                    Leave Stop Loss blank and save to remove SL.
+                  </p>
                   {editRiskMode === 'usdt' ? (
                     <div className="grid grid-cols-2 gap-2">
                       <div>
@@ -591,28 +570,21 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
                         <label className="text-[10px] block mb-0.5">
                           <span className={editSLProfit ? 'text-green-400' : 'text-red-400'}>
                             {editSLProfit ? 'Lock Profit (USDT)' : 'Stop Loss (USDT)'}
-                          </span>{' '}
-                          {position.slLocked
-                            ? <span className="text-gray-500">🔒 locked</span>
-                            : <span className="text-gray-500">({position.slChangesRemaining ?? 3} left)</span>}
+                          </span>
                         </label>
-                        {!position.slLocked && (
-                          <label className="flex items-center gap-1 mb-1 cursor-pointer">
-                            <input type="checkbox" checked={editSLProfit}
-                              onChange={(e) => setEditSLProfit(e.target.checked)}
-                              className="h-3 w-3 accent-green-500" />
-                            <span className="text-[9px] text-green-300">Lock profit (stop in profit)</span>
-                          </label>
-                        )}
+                        <label className="flex items-center gap-1 mb-1 cursor-pointer">
+                          <input type="checkbox" checked={editSLProfit}
+                            onChange={(e) => setEditSLProfit(e.target.checked)}
+                            className="h-3 w-3 accent-green-500" />
+                          <span className="text-[9px] text-green-300">Lock profit (stop in profit)</span>
+                        </label>
                         <input
-                          type="number" min="0" step="0.01" placeholder={editSLProfit ? 'profit to lock' : 'e.g. 50'}
-                          value={position.slLocked ? Math.abs(Number(position.stopLossValue)).toFixed(2) : editSLUsdt}
+                          type="number" min="0" step="0.01" placeholder={editSLProfit ? 'profit to lock' : 'blank = no SL'}
+                          value={editSLUsdt}
                           onChange={(e) => setEditSLUsdt(e.target.value)}
-                          disabled={!!position.slLocked}
-                          title={position.slLocked ? 'Stop loss is locked after being changed 3 times.' : undefined}
-                          className={`w-full bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs text-white focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed ${editSLProfit ? 'focus:border-green-500' : 'focus:border-red-500'}`}
+                          className={`w-full bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs text-white focus:outline-none ${editSLProfit ? 'focus:border-green-500' : 'focus:border-red-500'}`}
                         />
-                        {!position.slLocked && editSLUsdt && !isNaN(parseFloat(editSLUsdt)) && parseFloat(editSLUsdt) > 0 && (
+                        {editSLUsdt && !isNaN(parseFloat(editSLUsdt)) && parseFloat(editSLUsdt) > 0 && (
                           <p className={`text-[10px] mt-0.5 ${editSLProfit ? 'text-green-300' : 'text-red-300'}`}>
                             Stop ≈ {(position.side === 'LONG'
                               ? parseFloat(position.entryPrice) + (editSLProfit ? 1 : -1) * parseFloat(editSLUsdt) / Math.abs(parseFloat(position.positionAmt))
@@ -642,19 +614,15 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
                       </div>
                       <div>
                         <label className="text-[10px] text-red-400 block mb-0.5">
-                          Stop Loss (Price) {position.slLocked
-                            ? <span className="text-gray-500">🔒 locked</span>
-                            : <span className="text-gray-500">({position.slChangesRemaining ?? 3} left)</span>}
+                          Stop Loss (Price)
                         </label>
                         <input
-                          type="number" min="0" step="any" placeholder="trigger price"
-                          value={position.slLocked ? String(position.stopLossPrice || '') : editSLPrice}
+                          type="number" min="0" step="any" placeholder="blank = no SL"
+                          value={editSLPrice}
                           onChange={(e) => setEditSLPrice(e.target.value)}
-                          disabled={!!position.slLocked}
-                          title={position.slLocked ? 'Stop loss is locked after being changed 3 times.' : undefined}
-                          className="w-full bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs text-white focus:outline-none focus:border-red-500 tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
+                          className="w-full bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs text-white focus:outline-none focus:border-red-500 tabular-nums"
                         />
-                        {!position.slLocked && editSLPrice && !isNaN(parseFloat(editSLPrice)) && parseFloat(editSLPrice) > 0 && (
+                        {editSLPrice && !isNaN(parseFloat(editSLPrice)) && parseFloat(editSLPrice) > 0 && (
                           <p className="text-[10px] text-red-300 mt-0.5">
                             Loss ≈ -{(Math.abs((position.side === 'LONG'
                               ? parseFloat(position.entryPrice) - parseFloat(editSLPrice)
@@ -894,7 +862,18 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
                 <td className="border-l border-gray-700 py-2 px-3 text-shadow-lg/30">
                   <div className="flex items-center gap-2 ">
                     <div className={`w-2 h-2 rounded-full ${position.side === 'LONG' ? 'bg-green-500' : 'bg-red-500'}`} />
-                    <span className="font-medium text-yellow-400 text-lg">{position.symbol.replace(/USDT$/, '')}</span>
+                    {onSelectSymbol ? (
+                      <button
+                        type="button"
+                        onClick={() => onSelectSymbol(position.symbol)}
+                        className="font-medium text-yellow-400 hover:text-[#F0B90B] hover:underline text-lg cursor-pointer transition-colors"
+                        title={`Load ${position.symbol} chart`}
+                      >
+                        {position.symbol.replace(/USDT$/, '')}
+                      </button>
+                    ) : (
+                      <span className="font-medium text-yellow-400 text-lg">{position.symbol.replace(/USDT$/, '')}</span>
+                    )}
                   </div>
                 </td>
                 <td className={`text-lg border-l border-gray-700 py-2 px-3 text-right font-bold font-medium font-mono text-shadow-2xs text-shadow-gray-600 ${getChangeColor(position.unrealizedProfit)}`}> 
@@ -954,7 +933,7 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
                   <td colSpan="10" className="px-4 py-3">
                     <div className="flex flex-wrap items-center gap-3">
                       <span className="text-xs text-orange-300 font-semibold whitespace-nowrap">
-                        {position.slLocked ? 'Edit Target (SL locked)' : 'Edit Target / SL'}
+                        Edit Target / SL
                       </span>
                       <div className="flex gap-1 bg-gray-800 border border-gray-700 rounded-lg p-0.5">
                         <button type="button" onClick={() => setEditRiskMode('usdt')}
@@ -982,32 +961,26 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
                           </div>
                           <div className="flex items-center gap-1.5">
                             <label className={`text-[10px] ${editSLProfit ? 'text-green-400' : 'text-red-400'}`}>{editSLProfit ? 'Lock+:' : 'SL:'}</label>
-                            {!position.slLocked && (
-                              <label className="flex items-center gap-1 cursor-pointer" title="Lock profit — put the stop in profit">
-                                <input type="checkbox" checked={editSLProfit}
-                                  onChange={(e) => setEditSLProfit(e.target.checked)}
-                                  className="h-3 w-3 accent-green-500" />
-                                <span className="text-[9px] text-green-300">profit</span>
-                              </label>
-                            )}
+                            <label className="flex items-center gap-1 cursor-pointer" title="Lock profit — put the stop in profit">
+                              <input type="checkbox" checked={editSLProfit}
+                                onChange={(e) => setEditSLProfit(e.target.checked)}
+                                className="h-3 w-3 accent-green-500" />
+                              <span className="text-[9px] text-green-300">profit</span>
+                            </label>
                             <input
-                              type="number" min="0" step="0.01" placeholder={editSLProfit ? 'profit' : 'USDT'}
-                              value={position.slLocked ? Math.abs(Number(position.stopLossValue)).toFixed(2) : editSLUsdt}
+                              type="number" min="0" step="0.01" placeholder={editSLProfit ? 'profit' : 'blank = no SL'}
+                              value={editSLUsdt}
                               onChange={(e) => setEditSLUsdt(e.target.value)}
-                              disabled={!!position.slLocked}
-                              title={position.slLocked ? 'Stop loss is locked after being changed 3 times.' : undefined}
-                              className={`w-24 bg-gray-800 border border-gray-600 rounded px-2 py-0.5 text-xs text-white focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed ${editSLProfit ? 'focus:border-green-500' : 'focus:border-red-500'}`}
+                              className={`w-24 bg-gray-800 border border-gray-600 rounded px-2 py-0.5 text-xs text-white focus:outline-none ${editSLProfit ? 'focus:border-green-500' : 'focus:border-red-500'}`}
                             />
-                            {position.slLocked ? (
-                              <span className="text-[10px] text-gray-500">🔒 locked</span>
-                            ) : (editSLUsdt && !isNaN(parseFloat(editSLUsdt)) && parseFloat(editSLUsdt) > 0 && (
+                            {editSLUsdt && !isNaN(parseFloat(editSLUsdt)) && parseFloat(editSLUsdt) > 0 && (
                               <span className={`text-[10px] ${editSLProfit ? 'text-green-300' : 'text-red-300'}`}>
                                 ≈ {(position.side === 'LONG'
                                   ? parseFloat(position.entryPrice) + (editSLProfit ? 1 : -1) * parseFloat(editSLUsdt) / Math.abs(parseFloat(position.positionAmt))
                                   : parseFloat(position.entryPrice) + (editSLProfit ? -1 : 1) * parseFloat(editSLUsdt) / Math.abs(parseFloat(position.positionAmt))).toFixed(4)}
                                 {' '}({editSLProfit ? '+' : '-'}{parseFloat(editSLUsdt).toFixed(2)})
                               </span>
-                            ))}
+                            )}
                           </div>
                         </>
                       ) : (
@@ -1031,23 +1004,18 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
                           <div className="flex items-center gap-1.5">
                             <label className="text-[10px] text-red-400">SL price:</label>
                             <input
-                              type="number" min="0" step="any" placeholder="price"
-                              value={position.slLocked ? String(position.stopLossPrice || '') : editSLPrice}
+                              type="number" min="0" step="any" placeholder="blank = no SL"
+                              value={editSLPrice}
                               onChange={(e) => setEditSLPrice(e.target.value)}
-                              disabled={!!position.slLocked}
-                              title={position.slLocked ? 'Stop loss is locked after being changed 3 times.' : undefined}
-                              className="w-28 bg-gray-800 border border-gray-600 rounded px-2 py-0.5 text-xs text-white focus:outline-none focus:border-red-500 tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
+                              className="w-28 bg-gray-800 border border-gray-600 rounded px-2 py-0.5 text-xs text-white focus:outline-none focus:border-red-500 tabular-nums"
                             />
-                            {!position.slLocked && editSLPrice && !isNaN(parseFloat(editSLPrice)) && parseFloat(editSLPrice) > 0 && (
+                            {editSLPrice && !isNaN(parseFloat(editSLPrice)) && parseFloat(editSLPrice) > 0 && (
                               <span className="text-[10px] text-red-300">
                                 -{(Math.abs((position.side === 'LONG'
                                   ? parseFloat(position.entryPrice) - parseFloat(editSLPrice)
                                   : parseFloat(editSLPrice) - parseFloat(position.entryPrice)) * Math.abs(parseFloat(position.positionAmt)))).toFixed(2)} USDT
                               </span>
                             )}
-                            {position.slLocked
-                              ? <span className="text-[10px] text-gray-500">🔒 locked</span>
-                              : <span className="text-[10px] text-gray-500">({position.slChangesRemaining ?? 3} left)</span>}
                           </div>
                           <span className="text-[10px] text-gray-500">Entry {position.entryPrice}</span>
                         </>

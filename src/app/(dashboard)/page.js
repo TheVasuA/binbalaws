@@ -333,131 +333,159 @@ export default function FuturesPage() {
   }
 
   return (
-    <div className="max-w-full xl:max-w-screen-2xl mx-auto px-2 sm:px-6 lg:px-12 py-4 md:py-8 flex flex-col">
-      {/* ═══ Portfolio Header ═══════════════════════════════════════════════════ */}
-      <div className="sticky top-16 z-30 flex flex-row items-stretch gap-2 md:gap-4 mb-6 bg-gray-900/95 backdrop-blur-md rounded-2xl border border-gray-700/50">
-        {/* Live Balance Card */}
-        <div className="flex-1 min-w-0 relative overflow-hidden bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900 rounded-2xl border border-gray-700/50 shadow-2xl">
-          <div className="absolute top-0 right-0 w-64 h-64 bg-blue-500/10 rounded-full blur-3xl -translate-y-1/2 translate-x-1/2" />
-          <div className="absolute bottom-0 left-0 w-48 h-48 bg-purple-500/10 rounded-full blur-3xl translate-y-1/2 -translate-x-1/2" />
-          <div className="relative p-2 md:p-3">
-            <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-2 mb-2">
-              <div>
-                <div className="flex flex-wrap items-center gap-2 mb-1">
-                  {positionsOverLimit && (
-                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-semibold bg-red-500/20 text-red-400 border border-red-500/40 animate-pulse">
-                      <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
-                      ⚠ {openPositionCount} open · max {maxOpenPositions}
-                    </span>
-                  )}
-                  {breakerTripped && (
-                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-semibold bg-red-600/30 text-red-300 border border-red-500/60 animate-pulse">
-                      <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
-                      🛑 Daily loss limit hit · orders blocked (−{formatCurrency(todayLoss)})
-                    </span>
-                  )}
-                  {breakerNear && (
-                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-semibold bg-yellow-500/20 text-yellow-400 border border-yellow-500/40">
-                      <span className="w-1.5 h-1.5 rounded-full bg-yellow-400" />
-                      ⚠ Nearing daily loss limit (−{formatCurrency(todayLoss)} / {formatCurrency(dailyLossLimitUsd)})
-                    </span>
-                  )}
-                </div>
-                <p className="text-3xl md:text-4xl font-bold tabular-nums text-white">
-                  {formatCurrency(mergedAccount?.totalMarginBalance || 0, 2)}
-                </p>
-              </div>
-
-              {/* Today's target + daily loss limit bars — side by side, use full width */}
-              <div className="w-full md:flex-1 md:ml-6 self-end grid grid-cols-2 gap-6">
-                {/* Today's Target (compound rule) */}
-                {(() => {
-                  const hit = todayTargetUsd > 0 && todayProfit >= todayTargetUsd;
-                  const pct = todayTargetUsd > 0
-                    ? Math.min((todayProfit / todayTargetUsd) * 100, 100)
-                    : 0;
-                  return (
-                    <div>
-                      <div className="flex items-center justify-between text-[11px] mb-1">
-                        <span className="text-gray-500 uppercase tracking-wider">Today&apos;s Target ({compoundPercent}%)</span>
-                        <span className={`tabular-nums font-medium ${hit ? 'text-green-400' : 'text-gray-400'}`}>
-                          {formatCurrency(todayProfit)} / {formatCurrency(todayTargetUsd)}
-                        </span>
-                      </div>
-                      {/* Fills right → left (green) */}
-                      <div className="relative w-full bg-gray-700/60 rounded-full h-2.5 overflow-hidden flex justify-end">
-                        <div
-                          className="h-full rounded-full bg-gradient-to-l from-green-500 to-emerald-400 transition-all duration-500"
-                          style={{ width: `${Math.max(pct, todayProfit > 0 ? 3 : 0)}%` }}
-                        />
-                      </div>
-                      <p className="text-[10px] text-gray-600 mt-0.5 text-left md:text-right">
-                        {hit ? '🎯 Target reached for today!' : `${pct.toFixed(0)}% of daily target`}
-                      </p>
-                    </div>
-                  );
-                })()}
-
-                {/* Daily loss limit bar (calculated from wallet balance) */}
-                {(() => {
-                  const used = dailyLossLimitUsd > 0
-                    ? Math.min((todayLoss / dailyLossLimitUsd) * 100, 100)
-                    : 0;
-                  return (
-                    <div>
-                      <div className="flex items-center justify-between text-[11px] mb-1">
-                        <span className="text-gray-500 uppercase tracking-wider">Daily Loss Limit ({dailyLossLimitPercent}%)</span>
-                        <span className={`tabular-nums font-medium ${used >= 70 ? 'text-red-400' : 'text-gray-400'}`}>
-                          {formatCurrency(todayLoss)} / {formatCurrency(dailyLossLimitUsd)}
-                        </span>
-                      </div>
-                      {/* Fills left → right (red) */}
-                      <div className="relative w-full bg-gray-700/60 rounded-full h-2.5 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-gradient-to-r from-red-600 to-red-400 transition-all duration-500"
-                          style={{ width: `${Math.max(used, todayLoss > 0 ? 3 : 0)}%` }}
-                        />
-                      </div>
-                      <p className="text-[10px] text-gray-600 mt-0.5 text-left md:text-right">
-                        {used >= 100
-                          ? 'Limit hit — new orders blocked'
-                          : `${used.toFixed(0)}% of daily limit used`}
-                      </p>
-                    </div>
-                  );
-                })()}
-              </div>
-            </div>
-          </div>
+    <div className="max-w-screen-2xl mx-auto px-3 sm:px-6 lg:px-8 py-5 space-y-6">
+      {/* ═══ Alert Status Pills ═══════════════════════════════════════════════ */}
+      {(positionsOverLimit || breakerTripped || breakerNear) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {positionsOverLimit && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-red-500/20 text-red-400 border border-red-500/40 animate-pulse">
+              <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
+              ⚠ {openPositionCount} open · max {maxOpenPositions}
+            </span>
+          )}
+          {breakerTripped && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-red-600/30 text-red-300 border border-red-500/60 animate-pulse">
+              <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
+              🛑 Daily loss limit hit · orders blocked (−{formatCurrency(todayLoss)})
+            </span>
+          )}
+          {breakerNear && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-yellow-500/20 text-yellow-400 border border-yellow-500/40">
+              <span className="w-1.5 h-1.5 rounded-full bg-yellow-400" />
+              ⚠ Nearing daily loss limit (−{formatCurrency(todayLoss)} / {formatCurrency(dailyLossLimitUsd)})
+            </span>
+          )}
         </div>
+      )}
 
-        {/* PnL card */}
-        <div className="w-32 md:w-44 flex-shrink-0 bg-gradient-to-br from-gray-800 to-gray-900 rounded-xl p-2 md:p-3 border border-gray-700/50 flex flex-col justify-center">
-          <p className="text-gray-500 text-[10px] md:text-xs mb-1">PnL</p>
-          <p className={`text-sm md:text-2xl font-bold tabular-nums truncate transition-colors duration-300 ${
-            (futuresAccount?.totalUnrealizedProfit || 0) >= 0 ? 'text-green-400' : 'text-red-400'
-          }`}>
-            {(futuresAccount?.totalUnrealizedProfit || 0) >= 0 ? '+' : ''}
-            {formatCurrency(futuresAccount?.totalUnrealizedProfit || 0)}
+      {/* ═══ KPI Summary Grid ═════════════════════════════════════════════════ */}
+      <section className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-4">
+        <div className="bg-gray-900/90 rounded-2xl border border-gray-700/60 p-3 sm:p-4 shadow-lg">
+          <p className="text-[10px] sm:text-xs text-gray-400 uppercase tracking-wider mb-1">Margin Balance</p>
+          <p className="text-lg sm:text-2xl xl:text-3xl font-bold tabular-nums text-white truncate">
+            {formatCurrency(mergedAccount?.totalMarginBalance || 0, 2)}
+          </p>
+          <p className="text-[11px] sm:text-xs text-gray-500 mt-1 tabular-nums truncate">
+            Wallet: {formatCurrency(walletBalance, 2)}
           </p>
         </div>
-      </div>
 
-      {/* ═══ Risk Analysis ════════════════════════════════════════════════════════ */}
-      <section className="mb-4 md:mb-8">
-        <h2 className="text-lg md:text-xl font-semibold text-white mb-3 md:mb-4">Futures Risk Analysis</h2>
-        {!hasData ? (
-          <div className="flex justify-center py-8">
-            <div className="w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
-          </div>
-        ) : (
-          <FuturesRiskMetrics metrics={futuresRiskMetrics} account={futuresAccount} positions={futuresPositions} />
-        )}
+        <div className="bg-gray-900/90 rounded-2xl border border-gray-700/60 p-3 sm:p-4 shadow-lg">
+          <p className="text-[10px] sm:text-xs text-gray-400 uppercase tracking-wider mb-1">Unrealized PnL</p>
+          <p className={`text-lg sm:text-2xl xl:text-3xl font-bold tabular-nums truncate transition-colors duration-300 ${
+            liveUnrealized >= 0 ? 'text-green-400' : 'text-red-400'
+          }`}>
+            {liveUnrealized >= 0 ? '+' : ''}
+            {formatCurrency(liveUnrealized)}
+          </p>
+          <p className="text-[11px] sm:text-xs text-gray-500 mt-1">
+            {openPositionCount} open position{openPositionCount === 1 ? '' : 's'}
+          </p>
+        </div>
+
+        <div className="bg-gray-900/90 rounded-2xl border border-gray-700/60 p-3 sm:p-4 shadow-lg">
+          <p className="text-[10px] sm:text-xs text-gray-400 uppercase tracking-wider mb-1">Available Margin</p>
+          <p className="text-lg sm:text-2xl xl:text-3xl font-bold tabular-nums text-white truncate">
+            {formatCurrency(mergedAccount?.availableBalance || 0, 2)}
+          </p>
+          <p className="text-[11px] sm:text-xs text-gray-500 mt-1 tabular-nums truncate">
+            Init: {formatCurrency(mergedAccount?.totalInitialMargin || 0, 2)}
+          </p>
+        </div>
+
+        <div className="bg-gray-900/90 rounded-2xl border border-gray-700/60 p-3 sm:p-4 shadow-lg">
+          <p className="text-[10px] sm:text-xs text-gray-400 uppercase tracking-wider mb-1">Today&apos;s Net PnL</p>
+          <p className={`text-lg sm:text-2xl xl:text-3xl font-bold tabular-nums truncate ${
+            todayNet >= 0 ? 'text-green-400' : 'text-red-400'
+          }`}>
+            {todayNet >= 0 ? '+' : ''}
+            {formatCurrency(todayNet)}
+          </p>
+          <p className="text-[11px] sm:text-xs text-gray-500 mt-1 tabular-nums truncate">
+            Realized: {todayRealized >= 0 ? '+' : ''}{formatCurrency(todayRealized)}
+          </p>
+        </div>
       </section>
 
-      {/* ═══ Open Positions ═══════════════════════════════════════════════════════ */}
-      <section className="bg-gray-800/50 rounded-xl border border-gray-700 p-3 md:p-6 mb-4 md:mb-8">
-        <h2 className="text-lg md:text-xl font-semibold text-white mb-3 md:mb-4">Open Positions</h2>
+      {/* ═══ Daily Guardrails (Target & Loss Limit) ═══════════════════════════ */}
+      <section className="bg-gray-900/80 rounded-2xl border border-gray-700/60 p-3 sm:p-4 grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
+        {/* Today's Target (compound rule) */}
+        {(() => {
+          const hit = todayTargetUsd > 0 && todayProfit >= todayTargetUsd;
+          const pct = todayTargetUsd > 0
+            ? Math.min((todayProfit / todayTargetUsd) * 100, 100)
+            : 0;
+          return (
+            <div>
+              <div className="flex items-center justify-between text-xs mb-1.5">
+                <span className="text-gray-400 font-medium uppercase tracking-wider">
+                  Today&apos;s Target ({compoundPercent}%)
+                </span>
+                <span className={`tabular-nums font-semibold ${hit ? 'text-green-400' : 'text-gray-300'}`}>
+                  {formatCurrency(todayProfit)} / {formatCurrency(todayTargetUsd)}
+                </span>
+              </div>
+              <div className="relative w-full bg-gray-700/60 rounded-full h-2.5 overflow-hidden flex justify-end">
+                <div
+                  className="h-full rounded-full bg-gradient-to-l from-green-500 to-emerald-400 transition-all duration-500"
+                  style={{ width: `${Math.max(pct, todayProfit > 0 ? 3 : 0)}%` }}
+                />
+              </div>
+              <p className="text-[11px] text-gray-500 mt-1">
+                {hit ? '🎯 Target reached for today!' : `${pct.toFixed(0)}% of daily target`}
+              </p>
+            </div>
+          );
+        })()}
+
+        {/* Daily loss limit bar (calculated from wallet balance) */}
+        {(() => {
+          const used = dailyLossLimitUsd > 0
+            ? Math.min((todayLoss / dailyLossLimitUsd) * 100, 100)
+            : 0;
+          return (
+            <div>
+              <div className="flex items-center justify-between text-xs mb-1.5">
+                <span className="text-gray-400 font-medium uppercase tracking-wider">
+                  Daily Loss Limit ({dailyLossLimitPercent}%)
+                </span>
+                <span className={`tabular-nums font-semibold ${used >= 70 ? 'text-red-400' : 'text-gray-300'}`}>
+                  {formatCurrency(todayLoss)} / {formatCurrency(dailyLossLimitUsd)}
+                </span>
+              </div>
+              <div className="relative w-full bg-gray-700/60 rounded-full h-2.5 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-red-600 to-red-400 transition-all duration-500"
+                  style={{ width: `${Math.max(used, todayLoss > 0 ? 3 : 0)}%` }}
+                />
+              </div>
+              <p className="text-[11px] text-gray-500 mt-1">
+                {used >= 100
+                  ? 'Limit hit — new orders blocked'
+                  : `${used.toFixed(0)}% of daily limit used`}
+              </p>
+            </div>
+          );
+        })()}
+      </section>
+
+      {/* ═══ Open Positions ═══════════════════════════════════════════════════ */}
+      <section className="bg-gray-800/50 rounded-2xl border border-gray-700 p-4 md:p-6">
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-lg font-semibold text-white">Open Positions</h2>
+            <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-gray-700/70 text-gray-300 tabular-nums">
+              {openPositionCount}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={refetchPositions}
+            className="px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-700/60 hover:bg-gray-700 text-gray-200 transition-colors"
+          >
+            Refresh
+          </button>
+        </div>
         {!hasData ? (
           <div className="flex justify-center py-8">
             <div className="w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
@@ -471,14 +499,26 @@ export default function FuturesPage() {
         )}
       </section>
 
-      {/* ═══ Position Charts ══════════════════════════════════════════════════════ */}
+      {/* ═══ Risk Analysis ════════════════════════════════════════════════════ */}
+      <section>
+        <h2 className="text-lg font-semibold text-white mb-3">Futures Risk Analysis</h2>
+        {!hasData ? (
+          <div className="flex justify-center py-8">
+            <div className="w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
+          </div>
+        ) : (
+          <FuturesRiskMetrics metrics={futuresRiskMetrics} account={futuresAccount} positions={futuresPositions} />
+        )}
+      </section>
+
+      {/* ═══ Position Charts ══════════════════════════════════════════════════ */}
       {futuresPositions && futuresPositions.length > 0 && (
         <PositionCharts positions={futuresPositions} />
       )}
 
-      {/* ═══ Error Toast ══════════════════════════════════════════════════════════ */}
+      {/* ═══ Error Toast ══════════════════════════════════════════════════════ */}
       {displayError && (
-        <div className="fixed bottom-4 left-4 z-50 max-w-xs w-[calc(100vw-2rem)] md:w-80">
+        <div className="fixed bottom-20 lg:bottom-4 right-4 z-50 max-w-xs w-[calc(100vw-2rem)] md:w-80">
           <div className="bg-gray-900 border border-red-500/60 rounded-xl shadow-2xl p-4">
             <div className="flex items-start gap-3">
               <span className="text-red-400 text-lg mt-0.5">⚠️</span>
@@ -495,10 +535,10 @@ export default function FuturesPage() {
         </div>
       )}
 
-      <footer className="text-center text-gray-500 text-xs md:text-sm py-4">
-        Bala · Live Balance via Binance WebSocket ·{' '}
-        <span className={wsConnected ? 'text-green-400' : 'text-gray-600'}>
-          {wsConnected ? '● Live' : '○ Connecting...'}
+      <footer className="text-center text-gray-500 text-xs py-4">
+        Personal Binance Futures Dashboard ·{' '}
+        <span className={wsConnected ? 'text-green-400' : 'text-gray-500'}>
+          {wsConnected ? '● Live WebSocket' : '○ Connecting...'}
         </span>
       </footer>
     </div>

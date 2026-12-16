@@ -11,6 +11,7 @@ const KV_KEY = 'portfolio_settings';
 
 // Defaults — kept in sync with src/lib/settings.js DEFAULT_SETTINGS.
 const DEFAULTS = {
+  startingBalance: 0,     // USD starting balance for Goal Tracker (0 = auto)
   goalTarget: 25000,      // USD target for the compound goal
   compoundPercent: 2,      // % gain aimed per trade
   defaultLeverage: 15,     // leverage pre-filled on new orders

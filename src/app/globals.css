@@ -97,7 +97,8 @@ html[data-theme] .border-b.border-gray-800 {
 
 /* ── Navbar / sticky headers ─────────────────────────────────────────────── */
 /* Uses --nav (slightly distinct from cards) so the header reads as a bar. */
-html[data-theme] nav.bg-gray-800\/80 {
+html[data-theme] nav.bg-gray-800\/80,
+html[data-theme] header.bg-gray-800\/80 {
   background-color: color-mix(in srgb, var(--nav, var(--surface)) 88%, transparent) !important;
   border-color: var(--border) !important;
 }

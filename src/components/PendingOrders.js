@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 
-export default function PendingOrders({ onRefresh }) {
+export default function PendingOrders({ onRefresh, onSelectSymbol }) {
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -182,7 +182,18 @@ export default function PendingOrders({ onRefresh }) {
             {limitOrders.map((order) => (
               <tr key={order.orderId} className="border-b border-gray-700/50 hover:bg-gray-700/30">
                 <td className="py-2 px-2 font-medium text-white">
-                  {order.symbol.replace('USDT', '')}
+                  {onSelectSymbol ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectSymbol(order.symbol)}
+                      className="font-medium text-white hover:text-[#F0B90B] hover:underline cursor-pointer transition-colors"
+                      title={`Load ${order.symbol} chart`}
+                    >
+                      {order.symbol.replace('USDT', '')}
+                    </button>
+                  ) : (
+                    order.symbol.replace('USDT', '')
+                  )}
                 </td>
                 <td className="py-2 px-2 text-gray-300 text-xs">
                   {order.type.replace('_', ' ')}
@@ -229,7 +240,18 @@ export default function PendingOrders({ onRefresh }) {
           <div key={order.orderId} className="bg-gray-700/30 rounded-lg p-3">
             <div className="flex justify-between items-start mb-2">
               <div>
-                <span className="font-medium text-white">{order.symbol.replace('USDT', '')}</span>
+                {onSelectSymbol ? (
+                  <button
+                    type="button"
+                    onClick={() => onSelectSymbol(order.symbol)}
+                    className="font-medium text-white hover:text-[#F0B90B] hover:underline cursor-pointer transition-colors"
+                    title={`Load ${order.symbol} chart`}
+                  >
+                    {order.symbol.replace('USDT', '')}
+                  </button>
+                ) : (
+                  <span className="font-medium text-white">{order.symbol.replace('USDT', '')}</span>
+                )}
                 <span className="text-gray-400 text-xs ml-2">{order.type.replace('_', ' ')}</span>
               </div>
               <span className={`px-2 py-0.5 rounded text-xs font-medium ${

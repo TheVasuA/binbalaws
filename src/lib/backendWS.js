@@ -16,10 +16,8 @@ import { useState, useEffect, useRef, useCallback } from 'react';
  * fetch is heavier).
  */
 
-const REST_REFRESH_MS = 5 * 60_000;  // 5 min — positions + SL/TP (algo orders)
-const BALANCE_REFRESH_MS = 5_000;    // 5s — wallet balance + open orders (also
-                                     // covers networks where the User Data Stream
-                                     // WS connects but delivers no frames)
+const REST_REFRESH_MS = 3_000;       // 3s — positions + account + open orders
+const BALANCE_REFRESH_MS = 10_000;   // 10s — today's realized PnL safety poll
 
 const WS_URL = process.env.NEXT_PUBLIC_BINANCE_TESTNET === 'true'
   ? 'wss://stream.binancefuture.com'
@@ -47,10 +45,10 @@ export function useBackendFuturesStream() {
   const wsRef = useRef(null); // holds the price EventSource (SSE)
   const symbolsRef = useRef('');
 
-  // ─── REST: fetch account data ─────────────────────────────────────────────
-  const fetchAccount = useCallback(async () => {
+  // ─── REST: fetch account + positions + orders ─────────────────────────────
+  const fetchAccount = useCallback(async (fresh = false) => {
     try {
-      const res = await fetch('/api/futures?type=positions');
+      const res = await fetch(`/api/futures?type=positions${fresh ? '&fresh=1' : ''}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       if (!json.success) throw new Error(json.error || 'API error');
@@ -67,8 +65,8 @@ export function useBackendFuturesStream() {
         .then((j) => { if (j.success && j.data) setDailyPnl(j.data); })
         .catch(() => { /* ignore */ });
 
-      // Update positions but preserve WS-updated markPrice if newer
-      if (d.positions) {
+      // Update positions (clear immediately if none open)
+      if (Array.isArray(d.positions)) {
         setPositions(d.positions.map(p => ({
           ...p,
           positionAmt: Math.abs(parseFloat(p.positionAmt || 0)),
@@ -160,7 +158,15 @@ export function useBackendFuturesStream() {
   // computed here from entryPrice on every price update.
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (positions.length === 0) return;
+    if (positions.length === 0) {
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      symbolsRef.current = '';
+      setWsConnected(false);
+      return;
+    }
 
     const symbols = [...new Set(positions.map(p => p.symbol.toLowerCase()))].sort();
     const key = symbols.join(',');
@@ -316,9 +322,14 @@ export function useBackendFuturesStream() {
           }
         }
 
-        // Live open-orders list on any order lifecycle event.
+        // Live open-orders & position refresh on any order lifecycle event.
         if (msg.e === 'ORDER_TRADE_UPDATE') {
-          fetchOrdersNow();
+          const status = msg.o?.X;
+          if (status === 'FILLED' || status === 'PARTIALLY_FILLED') {
+            fetchAccount(true);
+          } else {
+            fetchOrdersNow();
+          }
         }
       };
 
@@ -355,6 +366,6 @@ export function useBackendFuturesStream() {
     error,
     loaded,
     dailyPnl,
-    refetch: fetchAccount,
+    refetch: () => fetchAccount(true),
   };
 }

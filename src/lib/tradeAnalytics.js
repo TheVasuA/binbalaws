@@ -22,6 +22,8 @@ export function mergeFills(trades) {
         id: t.id || key,
         symbol: t.symbol,
         income: 0,
+        grossIncome: 0,
+        commission: 0,
         fills: 0,
         timestamp: sec,
         datetime: t.datetime,
@@ -29,11 +31,21 @@ export function mergeFills(trades) {
       });
     }
     const g = map.get(key);
-    g.income += Number(t.income) || 0;
+    const net = Number(t.income) || 0;
+    const gross = t.grossIncome !== undefined ? (Number(t.grossIncome) || 0) : net;
+    const fee = Number(t.commission) || 0;
+    g.income += net;
+    g.grossIncome += gross;
+    g.commission += fee;
     g.fills += 1;
   }
   return [...map.values()]
-    .map((g) => ({ ...g, income: Number(g.income.toFixed(8)) }))
+    .map((g) => ({
+      ...g,
+      income: Number(g.income.toFixed(8)),
+      grossIncome: Number(g.grossIncome.toFixed(8)),
+      commission: Number(g.commission.toFixed(8)),
+    }))
     .sort((a, b) => b.timestamp - a.timestamp);
 }
 
@@ -111,13 +123,17 @@ export function buildTimeSeries(trades, periodId) {
 
   const sorted = [...buckets.values()].sort((a, b) => a.t - b.t);
   let cumulative = 0;
+  let peak = 0;
   return sorted.map((b) => {
     cumulative += b.pnl;
+    if (cumulative > peak) peak = cumulative;
+    const drawdown = -(peak - cumulative);
     return {
       t: b.t,
       label: label(b.t),
       pnl: Number(b.pnl.toFixed(2)),
       cumulative: Number(cumulative.toFixed(2)),
+      drawdown: Number(drawdown.toFixed(2)),
       count: b.count,
     };
   });
@@ -173,15 +189,88 @@ export function buildByWeekday(trades) {
   }));
 }
 
-// PnL grouped by hour of day (0..23).
+function getSessionForHour(h) {
+  if (h >= 6 && h < 13) return 'Asia (06:00–13:00)';
+  if (h >= 13 && h < 18) return 'London / EU (13:00–18:00)';
+  if (h >= 18 && h < 24) return 'US / NY (18:00–00:00)';
+  return 'Overnight (00:00–06:00)';
+}
+
+function formatHourShort(h) {
+  if (h === 0) return '12a';
+  if (h < 12) return `${h}a`;
+  if (h === 12) return '12p';
+  return `${h - 12}p`;
+}
+
+// PnL grouped by hour of day (0..23) with formatted time, session, and last trade date.
 export function buildByHour(trades) {
-  const acc = Array.from({ length: 24 }, (_, h) => ({ hour: h, label: `${h}`, pnl: 0, count: 0 }));
+  const acc = Array.from({ length: 24 }, (_, h) => ({
+    hour: h,
+    label: formatHourShort(h),
+    timeRange: `${String(h).padStart(2, '0')}:00 – ${String(h).padStart(2, '0')}:59`,
+    session: getSessionForHour(h),
+    pnl: 0,
+    count: 0,
+    wins: 0,
+    lastTs: 0,
+  }));
   for (const t of trades || []) {
-    const h = new Date(t.timestamp).getHours();
-    acc[h].pnl += Number(t.income) || 0;
+    const ts = Number(t.timestamp) || 0;
+    const h = new Date(ts).getHours();
+    const v = Number(t.income) || 0;
+    acc[h].pnl += v;
     acc[h].count += 1;
+    if (v >= 0) acc[h].wins += 1;
+    if (ts > acc[h].lastTs) acc[h].lastTs = ts;
   }
-  return acc.map((a) => ({ ...a, pnl: Number(a.pnl.toFixed(2)) }));
+  return acc.map((a) => ({
+    ...a,
+    pnl: Number(a.pnl.toFixed(2)),
+    winRate: a.count > 0 ? Number(((a.wins / a.count) * 100).toFixed(0)) : 0,
+    lastDate: a.lastTs
+      ? new Date(a.lastTs).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+      : null,
+  }));
+}
+
+// PnL grouped by market time session.
+export function buildBySession(trades) {
+  const defs = [
+    { id: 'overnight', name: 'Overnight', window: '00:00 – 06:00', match: (h) => h >= 0 && h < 6 },
+    { id: 'asia', name: 'Asia', window: '06:00 – 13:00', match: (h) => h >= 6 && h < 13 },
+    { id: 'london', name: 'London / EU', window: '13:00 – 18:00', match: (h) => h >= 13 && h < 18 },
+    { id: 'us', name: 'US / NY', window: '18:00 – 00:00', match: (h) => h >= 18 && h < 24 },
+  ];
+  return defs.map((d) => {
+    let pnl = 0;
+    let count = 0;
+    let wins = 0;
+    let minTs = Infinity;
+    let maxTs = -Infinity;
+    for (const t of trades || []) {
+      const ts = Number(t.timestamp) || 0;
+      const h = new Date(ts).getHours();
+      if (!d.match(h)) continue;
+      const v = Number(t.income) || 0;
+      pnl += v;
+      count += 1;
+      if (v >= 0) wins += 1;
+      if (ts < minTs) minTs = ts;
+      if (ts > maxTs) maxTs = ts;
+    }
+    const fmt = (ts) => new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    return {
+      id: d.id,
+      name: d.name,
+      window: d.window,
+      pnl: Number(pnl.toFixed(2)),
+      count,
+      wins,
+      winRate: count > 0 ? Number(((wins / count) * 100).toFixed(0)) : 0,
+      dateSpan: count > 0 ? (fmt(minTs) === fmt(maxTs) ? fmt(minTs) : `${fmt(minTs)} – ${fmt(maxTs)}`) : 'No trades',
+    };
+  });
 }
 
 // Best / worst single day by net PnL (uses daily buckets).
@@ -202,24 +291,223 @@ export function bestWorstDay(trades) {
   return { best, worst, greenDays: green, redDays: red, tradingDays: byDay.size };
 }
 
-// Net PnL per coin, split into profit/loss, sorted by net descending.
+// Net PnL per coin, split into profit/loss/fees/winRate, sorted by net descending.
 export function buildByCoin(trades) {
   const map = new Map();
   for (const t of trades || []) {
     const sym = (t.symbol || '').replace(/USDT$/, '');
-    if (!map.has(sym)) map.set(sym, { symbol: sym, net: 0, profit: 0, loss: 0, count: 0 });
+    if (!map.has(sym)) {
+      map.set(sym, { symbol: sym, net: 0, gross: 0, commission: 0, profit: 0, loss: 0, count: 0, wins: 0 });
+    }
     const c = map.get(sym);
     const v = Number(t.income) || 0;
+    const g = t.grossIncome !== undefined ? (Number(t.grossIncome) || 0) : v;
+    const f = Number(t.commission) || 0;
     c.net += v;
-    if (v >= 0) c.profit += v; else c.loss += v;
+    c.gross += g;
+    c.commission += f;
+    if (v >= 0) { c.profit += v; c.wins += 1; } else { c.loss += v; }
     c.count += 1;
   }
   return [...map.values()]
     .map((c) => ({
       ...c,
       net: Number(c.net.toFixed(2)),
+      gross: Number(c.gross.toFixed(2)),
+      commission: Number(c.commission.toFixed(2)),
       profit: Number(c.profit.toFixed(2)),
       loss: Number(c.loss.toFixed(2)),
+      winRate: c.count > 0 ? Number(((c.wins / c.count) * 100).toFixed(1)) : 0,
+      avgTrade: c.count > 0 ? Number((c.net / c.count).toFixed(2)) : 0,
     }))
     .sort((a, b) => b.net - a.net);
+}
+
+// Institutional / Pro-journal metrics (Sharpe, Sortino, Payoff, Recovery, Fees).
+export function proAnalytics(trades, series) {
+  const adv = advancedStats(trades);
+  const dd = maxDrawdown(series);
+  const list = trades || [];
+
+  let grossTotal = 0;
+  let commissionTotal = 0;
+  for (const t of list) {
+    grossTotal += t.grossIncome !== undefined ? (Number(t.grossIncome) || 0) : (Number(t.income) || 0);
+    commissionTotal += Number(t.commission) || 0;
+  }
+
+  const values = list.map((t) => Number(t.income) || 0);
+  const n = values.length;
+  const mean = n > 0 ? values.reduce((a, b) => a + b, 0) / n : 0;
+  const variance = n > 1 ? values.reduce((s, v) => s + (v - mean) ** 2, 0) / (n - 1) : 0;
+  const stdDev = Math.sqrt(variance);
+  const negValues = values.filter((v) => v < 0);
+  const downVar = negValues.length > 0 ? negValues.reduce((s, v) => s + v ** 2, 0) / negValues.length : 0;
+  const downDev = Math.sqrt(downVar);
+
+  const sharpeRatio = stdDev > 0 ? mean / stdDev : 0;
+  const sortinoRatio = downDev > 0 ? mean / downDev : (mean > 0 ? Infinity : 0);
+  const payoffRatio = adv.avgLoss !== 0 ? adv.avgWin / Math.abs(adv.avgLoss) : (adv.avgWin > 0 ? Infinity : 0);
+  const recoveryFactor = dd.maxDrawdown > 0 ? adv.net / dd.maxDrawdown : (adv.net > 0 ? Infinity : 0);
+  const feeDragPct = grossTotal > 0 ? (Math.abs(commissionTotal) / grossTotal) * 100 : 0;
+
+  // Kelly Criterion: W - (1 - W) / R
+  const w = adv.count > 0 ? adv.wins / adv.count : 0;
+  const rawKelly = payoffRatio > 0 && payoffRatio !== Infinity
+    ? (w - (1 - w) / payoffRatio) * 100
+    : (w > 0 ? w * 100 : 0);
+  const kellyPct = Number(Math.max(0, Math.min(rawKelly, 100)).toFixed(1));
+  const halfKellyPct = Number((kellyPct / 2).toFixed(1));
+
+  // Current active streak (sorted chronological)
+  const chron = [...list].sort((a, b) => a.timestamp - b.timestamp);
+  let currentStreak = 0;
+  if (chron.length > 0) {
+    const lastWin = (Number(chron[chron.length - 1].income) || 0) >= 0;
+    for (let i = chron.length - 1; i >= 0; i--) {
+      const isWin = (Number(chron[i].income) || 0) >= 0;
+      if (isWin === lastWin) currentStreak += lastWin ? 1 : -1;
+      else break;
+    }
+  }
+
+  return {
+    ...adv,
+    maxDrawdown: dd.maxDrawdown,
+    grossTotal: Number(grossTotal.toFixed(2)),
+    commissionTotal: Number(commissionTotal.toFixed(2)),
+    feeDragPct: Number(feeDragPct.toFixed(2)),
+    avgTrade: Number(mean.toFixed(2)),
+    payoffRatio,
+    recoveryFactor,
+    sharpeRatio: Number(sharpeRatio.toFixed(2)),
+    sortinoRatio: sortinoRatio === Infinity ? Infinity : Number(sortinoRatio.toFixed(2)),
+    kellyPct,
+    halfKellyPct,
+    currentStreak,
+  };
+}
+
+// Rolling N-trade win rate (%) and expectancy ($) in chronological order.
+export function buildRollingMetrics(trades, windowSize = 10) {
+  const chron = [...(trades || [])].sort((a, b) => a.timestamp - b.timestamp);
+  if (chron.length === 0) return [];
+  const win = Math.max(2, Math.min(windowSize, chron.length));
+  const out = [];
+  for (let i = 0; i < chron.length; i++) {
+    const start = Math.max(0, i - win + 1);
+    const slice = chron.slice(start, i + 1);
+    const wins = slice.filter((t) => (Number(t.income) || 0) >= 0).length;
+    const sum = slice.reduce((a, t) => a + (Number(t.income) || 0), 0);
+    out.push({
+      trade: `#${i + 1}`,
+      winRate: Number(((wins / slice.length) * 100).toFixed(1)),
+      expectancy: Number((sum / slice.length).toFixed(2)),
+    });
+  }
+  return out;
+}
+
+// Deterministic, data-driven coaching insights from real trade stats.
+export function generateCoachingInsights({ stats, byCoin, byWeekday, byHour, days }) {
+  const insights = [];
+  if (!stats || stats.count === 0) return insights;
+
+  if (stats.expectancy > 0) {
+    insights.push({
+      tone: 'positive',
+      title: 'Positive Mathematical Edge',
+      detail: `Your system averages +$${stats.expectancy.toFixed(2)} per trade with a ${stats.profitFactor === Infinity ? '∞' : stats.profitFactor.toFixed(2)} profit factor.`,
+    });
+  } else {
+    insights.push({
+      tone: 'warning',
+      title: 'Negative Expectancy Alert',
+      detail: `Current expectancy is $${stats.expectancy.toFixed(2)}/trade. Tighten stop-losses or raise your ${stats.payoffRatio.toFixed(2)}x payoff ratio.`,
+    });
+  }
+
+  if (byCoin && byCoin.length > 0) {
+    const top = byCoin[0];
+    const bottom = byCoin[byCoin.length - 1];
+    if (top.net > 0) {
+      insights.push({
+        tone: 'positive',
+        title: `Strongest Symbol: ${top.symbol}`,
+        detail: `${top.symbol} generated +$${top.net.toFixed(2)} across ${top.count} trades (${top.winRate}% win rate).`,
+      });
+    }
+    if (bottom.net < 0 && bottom.symbol !== top.symbol) {
+      insights.push({
+        tone: 'warning',
+        title: `Leak Symbol: ${bottom.symbol}`,
+        detail: `${bottom.symbol} lost $${Math.abs(bottom.net).toFixed(2)} over ${bottom.count} trades (${bottom.winRate}% win rate).`,
+      });
+    }
+  }
+
+  const activeHours = (byHour || []).filter((h) => h.count > 0);
+  if (activeHours.length > 1) {
+    const bestH = activeHours.reduce((a, b) => (b.pnl > a.pnl ? b : a));
+    const worstH = activeHours.reduce((a, b) => (b.pnl < a.pnl ? b : a));
+    if (bestH.pnl > 0) {
+      insights.push({
+        tone: 'info',
+        title: `Peak Trading Hour: ${bestH.label}:00`,
+        detail: `Best hourly performance (+$${bestH.pnl.toFixed(2)} over ${bestH.count} trades).${worstH.pnl < 0 ? ` Weakest hour is ${worstH.label}:00 ($${worstH.pnl.toFixed(2)}).` : ''}`,
+      });
+    }
+  }
+
+  if (stats.feeDragPct >= 15) {
+    insights.push({
+      tone: 'warning',
+      title: `High Fee Drag (${stats.feeDragPct.toFixed(1)}%)`,
+      detail: `Exit fees consumed $${Math.abs(stats.commissionTotal).toFixed(2)} of your $${stats.grossTotal.toFixed(2)} gross profit. Consider limit exits over market orders.`,
+    });
+  } else if (stats.halfKellyPct > 0) {
+    insights.push({
+      tone: 'info',
+      title: `Kelly Position Sizing: ${stats.halfKellyPct}% Risk`,
+      detail: `Full Kelly is ${stats.kellyPct}%; Half-Kelly (${stats.halfKellyPct}% risk/trade) maximizes compounding while limiting drawdown.`,
+    });
+  }
+
+  if (days && days.tradingDays > 0) {
+    const consistency = ((days.greenDays / days.tradingDays) * 100).toFixed(0);
+    insights.push({
+      tone: Number(consistency) >= 55 ? 'positive' : 'info',
+      title: `Daily Consistency: ${consistency}%`,
+      detail: `${days.greenDays} green days vs ${days.redDays} red days across ${days.tradingDays} active trading days.`,
+    });
+  }
+
+  return insights;
+}
+
+// PnL distribution histogram across `bucketCount` equal-width bins.
+export function buildPnlDistribution(trades, bucketCount = 8) {
+  const values = (trades || []).map((t) => Number(t.income) || 0);
+  if (values.length === 0) return [];
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  if (min === max) {
+    return [{ range: `$${min.toFixed(1)}`, count: values.length, isPositive: min >= 0 }];
+  }
+  const step = (max - min) / bucketCount;
+  const bins = Array.from({ length: bucketCount }, (_, i) => {
+    const lo = min + i * step;
+    const hi = lo + step;
+    const mid = (lo + hi) / 2;
+    return {
+      range: `${lo >= 0 ? '+' : ''}${lo.toFixed(0)}..${hi >= 0 ? '+' : ''}${hi.toFixed(0)}`,
+      count: 0,
+      isPositive: mid >= 0,
+    };
+  });
+  for (const v of values) {
+    const idx = Math.min(Math.floor((v - min) / step), bucketCount - 1);
+    bins[idx].count += 1;
+  }
+  return bins;
 }

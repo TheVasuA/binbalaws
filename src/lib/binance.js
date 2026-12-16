@@ -322,24 +322,57 @@ export async function getAllPrices() {
   }
 }
 
-// Fetch 24hr ticker data for specific symbols
+// Fetch 24hr ticker data for specific futures symbols (falls back to spot if needed)
 export async function get24hrTickers(symbols) {
   try {
-    const tickers = await publicRequest('/api/v3/ticker/24hr');
+    const requested = (Array.isArray(symbols) ? symbols : [])
+      .map((s) => String(s || '').trim().toUpperCase())
+      .filter(Boolean);
     const tickerMap = {};
-    
-    for (const ticker of tickers) {
-      if (symbols.includes(ticker.symbol)) {
-        tickerMap[ticker.symbol] = {
-          price: parseFloat(ticker.lastPrice),
-          change24h: parseFloat(ticker.priceChangePercent),
-          high24h: parseFloat(ticker.highPrice),
-          low24h: parseFloat(ticker.lowPrice),
-          volume24h: parseFloat(ticker.quoteVolume),
-        };
+
+    if (requested.length === 0) return tickerMap;
+
+    try {
+      const futuresData = await futuresPublicRequest(
+        '/fapi/v1/ticker/24hr',
+        requested.length === 1 ? { symbol: requested[0] } : {},
+      );
+      const futuresList = Array.isArray(futuresData) ? futuresData : [futuresData];
+      for (const ticker of futuresList) {
+        if (ticker?.symbol && requested.includes(ticker.symbol)) {
+          tickerMap[ticker.symbol] = {
+            price: parseFloat(ticker.lastPrice),
+            change24h: parseFloat(ticker.priceChangePercent),
+            high24h: parseFloat(ticker.highPrice),
+            low24h: parseFloat(ticker.lowPrice),
+            volume24h: parseFloat(ticker.quoteVolume),
+          };
+        }
+      }
+    } catch (futuresErr) {
+      console.warn('Futures 24hr ticker lookup failed, trying spot fallback:', futuresErr.message);
+    }
+
+    const missing = requested.filter((sym) => !tickerMap[sym]);
+    if (missing.length > 0) {
+      try {
+        const spotTickers = await publicRequest('/api/v3/ticker/24hr');
+        for (const ticker of spotTickers) {
+          if (missing.includes(ticker.symbol)) {
+            tickerMap[ticker.symbol] = {
+              price: parseFloat(ticker.lastPrice),
+              change24h: parseFloat(ticker.priceChangePercent),
+              high24h: parseFloat(ticker.highPrice),
+              low24h: parseFloat(ticker.lowPrice),
+              volume24h: parseFloat(ticker.quoteVolume),
+            };
+          }
+        }
+      } catch (spotErr) {
+        console.warn('Spot 24hr ticker fallback failed:', spotErr.message);
       }
     }
-    
+
     return tickerMap;
   } catch (error) {
     console.error('Error fetching tickers:', error.message);
@@ -815,84 +848,6 @@ export async function placeFuturesMarketOrder({ symbol, side, quantity }) {
     quantity: normalizedQuantity.toString(),
     newOrderRespType: 'RESULT',
   });
-}
-
-// ── Bulk scalp entry ────────────────────────────────────────────────────
-// Open several futures positions in one shot. Each leg sets leverage then
-// fires a MARKET order. Legs are independent: one failure does not abort the
-// rest, and every leg's outcome is reported back so the UI can show partial
-// fills. `legs` is an array of { symbol, side, quantity, leverage }.
-export async function placeBulkFuturesMarketOrders(legs = []) {
-  if (!Array.isArray(legs) || legs.length === 0) {
-    throw new Error('No bulk order legs provided');
-  }
-
-  const results = await Promise.all(
-    legs.map(async (leg) => {
-      const symbol = String(leg?.symbol || '').toUpperCase();
-      const normalizedSide = String(leg?.side || '').toUpperCase() === 'LONG'
-        ? 'BUY'
-        : String(leg?.side || '').toUpperCase() === 'SHORT'
-          ? 'SELL'
-          : String(leg?.side || '').toUpperCase();
-      const quantity = Number(leg?.quantity);
-      const leverage = Number.isFinite(parseInt(leg?.leverage, 10)) ? parseInt(leg.leverage, 10) : 10;
-
-      if (!symbol || !['BUY', 'SELL'].includes(normalizedSide)) {
-        return { symbol, ok: false, error: 'Invalid symbol or side' };
-      }
-      if (!Number.isFinite(quantity) || quantity <= 0) {
-        return { symbol, ok: false, error: 'Quantity must be a positive number' };
-      }
-
-      try {
-        const leverageResult = await setFuturesLeverage(symbol, leverage);
-        const order = await placeFuturesMarketOrder({ symbol, side: normalizedSide, quantity });
-        return { symbol, side: normalizedSide, quantity, leverage, ok: true, order, leverageResult };
-      } catch (err) {
-        return { symbol, side: normalizedSide, quantity, leverage, ok: false, error: err.message };
-      }
-    }),
-  );
-
-  const filled = results.filter((r) => r.ok).length;
-  const failed = results.filter((r) => !r.ok).length;
-  return { filled, failed, results };
-}
-
-// Close a specific set of futures positions in one shot (reduce-only MARKET).
-// Only the symbols passed in are closed; each leg is independent. If `symbols`
-// is empty, every open position is closed.
-export async function closePositionsBySymbols(symbols = []) {
-  const wanted = new Set(
-    (Array.isArray(symbols) ? symbols : [])
-      .map((s) => String(s || '').toUpperCase())
-      .filter(Boolean),
-  );
-
-  const positions = await getFuturesPositions();
-  const targets = wanted.size > 0
-    ? positions.filter((p) => wanted.has(p.symbol))
-    : positions;
-
-  const results = await Promise.all(
-    targets.map(async (p) => {
-      const qty = Math.abs(Number(p.positionAmt) || 0);
-      if (qty <= 0) {
-        return { symbol: p.symbol, closed: false, skipped: true, reason: 'no quantity' };
-      }
-      try {
-        await closePosition(p.symbol, p.side, qty);
-        return { symbol: p.symbol, closed: true, quantity: qty, side: p.side };
-      } catch (err) {
-        return { symbol: p.symbol, closed: false, error: err.message };
-      }
-    }),
-  );
-
-  const closed = results.filter((r) => r.closed).length;
-  const failed = results.filter((r) => r.closed === false && !r.skipped).length;
-  return { closed, failed, results };
 }
 
 // Place a futures LIMIT order (GTC) at a specified price.
@@ -1501,24 +1456,68 @@ export async function closeAllPositions({ includeHuge = false } = {}) {
   return { closed, skipped, failed, results };
 }
 
-// Get futures trade history (realized PnL)
+// Get futures trade history (real net exit PnL = REALIZED_PNL + exit COMMISSION)
 export async function getFuturesTradeHistory(limit = 10) {
   try {
-    // Get recent income history which includes realized PnL
-    const income = await futuresAuthenticatedRequest('/fapi/v1/income', { 
+    const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 10, 1), 1000);
+    // Fetch REALIZED_PNL first, then fetch COMMISSION across the exact
+    // [minTime, maxTime] window so every exit has its matching fee even when
+    // entry/partial fills produce more COMMISSION rows than REALIZED_PNL rows.
+    const pnlRows = await futuresAuthenticatedRequest('/fapi/v1/income', {
       incomeType: 'REALIZED_PNL',
-      limit: limit 
+      limit: safeLimit,
     });
-    
-    return income.map(item => ({
-      id: item.tranId?.toString() || `${item.time}`,
-      symbol: item.symbol,
-      incomeType: item.incomeType,
-      income: parseFloat(item.income),
-      asset: item.asset,
-      timestamp: item.time,
-      datetime: new Date(item.time).toISOString(),
-    })).sort((a, b) => b.timestamp - a.timestamp);
+
+    let commissionRows = [];
+    if (pnlRows && pnlRows.length > 0) {
+      let minTime = Infinity;
+      let maxTime = -Infinity;
+      for (const r of pnlRows) {
+        if (r.time < minTime) minTime = r.time;
+        if (r.time > maxTime) maxTime = r.time;
+      }
+      commissionRows = await futuresAuthenticatedRequest('/fapi/v1/income', {
+        incomeType: 'COMMISSION',
+        startTime: minTime,
+        endTime: maxTime,
+        limit: 1000,
+      });
+    }
+
+    // Sum commissions by exact (symbol, timestamp) so each exit's fee is
+    // matched to its closing fill without including unrelated entry fees.
+    const commissionByFill = new Map();
+    for (const c of commissionRows || []) {
+      const key = `${c.symbol}:${c.time}`;
+      commissionByFill.set(key, (commissionByFill.get(key) || 0) + (parseFloat(c.income) || 0));
+    }
+
+    const appliedCommissionKeys = new Set();
+
+    return (pnlRows || [])
+      .map((item) => {
+        const grossIncome = parseFloat(item.income) || 0;
+        const key = `${item.symbol}:${item.time}`;
+        let commission = 0;
+        if (!appliedCommissionKeys.has(key) && commissionByFill.has(key)) {
+          commission = commissionByFill.get(key);
+          appliedCommissionKeys.add(key);
+        }
+        const netIncome = Number((grossIncome + commission).toFixed(8));
+
+        return {
+          id: item.tranId?.toString() || `${item.time}`,
+          symbol: item.symbol,
+          incomeType: item.incomeType,
+          income: netIncome,
+          grossIncome,
+          commission,
+          asset: item.asset,
+          timestamp: item.time,
+          datetime: new Date(item.time).toISOString(),
+        };
+      })
+      .sort((a, b) => b.timestamp - a.timestamp);
   } catch (error) {
     console.error('Error fetching futures trade history:', error.message);
     throw error;
