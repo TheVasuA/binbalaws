@@ -16,8 +16,8 @@ import { useState, useEffect, useRef, useCallback } from 'react';
  * fetch is heavier).
  */
 
-const REST_REFRESH_MS = 3_000;       // 3s — positions + account + open orders
-const BALANCE_REFRESH_MS = 10_000;   // 10s — today's realized PnL safety poll
+const REST_REFRESH_MS = 20_000;      // 20s — positions + account + open orders fallback
+const BALANCE_REFRESH_MS = 30_000;   // 30s — balance/orders/dailyPnl safety poll
 
 const WS_URL = process.env.NEXT_PUBLIC_BINANCE_TESTNET === 'true'
   ? 'wss://stream.binancefuture.com'

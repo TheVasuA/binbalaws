@@ -68,6 +68,63 @@ async function getBreakerSettings() {
 // In-process de-duplication: if several requests arrive on the same server at
 // once and the cache is cold, only one Binance fetch runs; the rest await it.
 const inflight = new Map();
+const BAN_KEY = 'binance:ban_until';
+const DEFAULT_COOLDOWN_MS = 60_000;
+let _banUntilMs = 0;
+
+async function getBanUntilMs() {
+  const now = Date.now();
+  if (_banUntilMs > now) return _banUntilMs;
+  try {
+    const raw = await redis.get(BAN_KEY);
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > now) {
+      _banUntilMs = parsed;
+      return parsed;
+    }
+  } catch { /* ignore redis errors */ }
+  return 0;
+}
+
+async function recordBanIfRateLimited(err) {
+  const status = err?.response?.status;
+  const msg = String(err?.message || '');
+  const isRateLimit =
+    status === 418 ||
+    status === 429 ||
+    /-1003|Way too many requests|banned until|status code (418|429)/i.test(msg);
+
+  if (!isRateLimit) return 0;
+
+  let untilMs = Date.now() + DEFAULT_COOLDOWN_MS;
+  const match = msg.match(/banned until (\d{10,13})/i);
+  if (match) {
+    const rawTs = Number(match[1]);
+    if (Number.isFinite(rawTs) && rawTs > 0) {
+      untilMs = match[1].length <= 10 ? rawTs * 1000 : rawTs;
+    }
+  }
+
+  if (untilMs > _banUntilMs) {
+    _banUntilMs = untilMs;
+  }
+
+  const ttlSec = Math.max(5, Math.min(24 * 60 * 60, Math.ceil((untilMs - Date.now()) / 1000) + 5));
+  try {
+    await redis.set(BAN_KEY, String(untilMs), { ex: ttlSec });
+  } catch { /* ignore */ }
+
+  console.warn(`[Binance Circuit Breaker] Pausing REST calls until ${new Date(untilMs).toISOString()}`);
+  return untilMs;
+}
+
+async function readStale(staleKey) {
+  try {
+    const stale = await redis.get(staleKey);
+    if (stale !== null && stale !== undefined) return stale;
+  } catch { /* ignore */ }
+  return null;
+}
 
 async function cachedFetch(key, ttlSeconds, fetcher) {
   const cacheKey = `cache:${key}`;
@@ -79,7 +136,15 @@ async function cachedFetch(key, ttlSeconds, fetcher) {
     if (hit !== null && hit !== undefined) return hit;
   } catch { /* redis down → fall through to direct fetch */ }
 
-  // 2. Coalesce concurrent cold-cache requests on this instance.
+  // 2. Circuit breaker: if Binance IP is currently banned/rate-limited, serve stale cache.
+  const banUntil = await getBanUntilMs();
+  if (banUntil > Date.now()) {
+    const stale = await readStale(staleKey);
+    if (stale !== null) return stale;
+    throw new Error(`Binance Futures API rate-limited/banned until ${new Date(banUntil).toISOString()}`);
+  }
+
+  // 3. Coalesce concurrent cold-cache requests on this instance.
   if (inflight.has(key)) return inflight.get(key);
 
   const p = (async () => {
@@ -92,11 +157,10 @@ async function cachedFetch(key, ttlSeconds, fetcher) {
       } catch { /* ignore cache write errors */ }
       return fresh;
     } catch (err) {
-      // 3. Binance failed (e.g. rate limit) → serve last known good value.
-      try {
-        const stale = await redis.get(staleKey);
-        if (stale !== null && stale !== undefined) return stale;
-      } catch { /* ignore */ }
+      await recordBanIfRateLimited(err);
+      // 4. Binance failed (e.g. rate limit) → serve last known good value.
+      const stale = await readStale(staleKey);
+      if (stale !== null) return stale;
       throw err;
     } finally {
       inflight.delete(key);
@@ -187,23 +251,44 @@ export async function GET(request) {
       const minVol = parseInt(searchParams.get('minVol') || '20000000', 10);
       data = await cachedFetch(`topgainers:${limit}:${minVol}`, 60, () => getFuturesTopGainers({ limit, minQuoteVolume: minVol }));
     } else if (type === 'account') {
-      data = await cachedFetch('account', 3, () => getFuturesAccount());
+      data = await cachedFetch('account', 20, () => getFuturesAccount());
     } else if (type === 'dailyPnl') {
       data = await cachedFetch('dailyPnl', 30, () => getTodayRealizedPnl());
     } else if (type === 'orders') {
       const symbol = searchParams.get('symbol');
-      data = await cachedFetch(`orders:${symbol || 'all'}`, 3, () => getFuturesOpenOrders(symbol));
+      data = await cachedFetch(`orders:${symbol || 'all'}`, 20, () => getFuturesOpenOrders(symbol));
     } else if (type === 'storedOrders') {
       const symbol = searchParams.get('symbol');
       const limit = searchParams.get('limit') || '100';
       data = await listStoredOrders({ symbol, limit });
     } else {
-      // Full positions snapshot — cache 3s for background polls, or bypass
-      // when fresh=1 is requested right after an order/close.
+      // Full positions snapshot — cache 20s for background polls, or bypass
+      // when fresh=1 is requested right after an order/close (unless banned).
       const fresh = searchParams.get('fresh') === '1';
-      data = fresh
-        ? await loadFuturesSnapshot()
-        : await cachedFetch('snapshot', 3, () => loadFuturesSnapshot());
+      if (fresh) {
+        const banUntil = await getBanUntilMs();
+        if (banUntil > Date.now()) {
+          data = await cachedFetch('snapshot', 20, () => loadFuturesSnapshot());
+        } else {
+          try {
+            data = await loadFuturesSnapshot();
+            try {
+              await redis.set('cache:snapshot', data, { ex: 20 });
+              await redis.set('stale:snapshot', data, { ex: 24 * 60 * 60 });
+            } catch { /* ignore */ }
+          } catch (err) {
+            await recordBanIfRateLimited(err);
+            const stale = await readStale('stale:snapshot');
+            if (stale !== null) {
+              data = stale;
+            } else {
+              throw err;
+            }
+          }
+        }
+      } else {
+        data = await cachedFetch('snapshot', 20, () => loadFuturesSnapshot());
+      }
     }
 
     const apiWeight = getApiWeight();

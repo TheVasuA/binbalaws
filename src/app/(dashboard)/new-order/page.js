@@ -25,7 +25,7 @@ const TP_NOTIONAL_PRESETS = [2, 5, 10, 20];
 const SL_NOTIONAL_PRESETS = [5, 10, 15, 25];
 
 const REFRESH_INTERVAL_MS = 10 * 60 * 1000;
-const BALANCE_REFRESH_MS = 5 * 1000;
+const BALANCE_REFRESH_MS = 20 * 1000;
 const PRICE_REFRESH_MS = 15 * 1000;
 
 // ─── TradingView Chart ────────────────────────────────────────────────────────
