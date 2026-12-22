@@ -26,6 +26,7 @@ const SL_NOTIONAL_PRESETS = [5, 10, 15, 25];
 
 const REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 const BALANCE_REFRESH_MS = 20 * 1000;
+const POSITIONS_REFRESH_MS = 3 * 1000;
 const PRICE_REFRESH_MS = 15 * 1000;
 
 // ─── TradingView Chart ────────────────────────────────────────────────────────
@@ -336,7 +337,7 @@ export default function NewOrderPage() {
   const {
     data: positionsData,
     refetch: refetchPositions,
-  } = useFetch('/api/futures?type=positions', { refreshInterval: BALANCE_REFRESH_MS });
+  } = useFetch('/api/futures?type=positions&fresh=1', { refreshInterval: POSITIONS_REFRESH_MS });
 
   const {
     data: openOrdersData,
@@ -464,36 +465,116 @@ export default function NewOrderPage() {
       });
   }, [assetClass, symbols, marketCaps, stockMarketCaps, tickers24h]);
 
+  const allSearchableSymbols = useMemo(() => {
+    const stocks = symbols
+      .filter((s) => s.category === 'tradfi')
+      .map((item) => {
+        const capInfo = stockMarketCaps[item.baseAsset] || null;
+        const ticker = tickers24h[item.symbol] || null;
+        return {
+          ...item,
+          sectionLabel: 'Stock',
+          marketCap: capInfo?.marketCap ?? 0,
+          quoteVolume: ticker?.quoteVolume ?? 0,
+        };
+      })
+      .sort((a, b) => {
+        if (b.marketCap !== a.marketCap) return b.marketCap - a.marketCap;
+        if (b.quoteVolume !== a.quoteVolume) return b.quoteVolume - a.quoteVolume;
+        return a.symbol.localeCompare(b.symbol);
+      });
+
+    const commodities = symbols
+      .filter((s) => s.category === 'commodity')
+      .map((item) => ({
+        ...item,
+        sectionLabel: 'Commodity',
+        marketCap: 0,
+        quoteVolume: tickers24h[item.symbol]?.quoteVolume ?? 0,
+      }))
+      .sort((a, b) => a.symbol.localeCompare(b.symbol));
+
+    const cryptoOnly = symbols.filter((s) => !s.category || s.category === 'crypto');
+    const byBase = new Map();
+    for (const s of cryptoOnly) {
+      const normBase = normalizeCryptoBase(s.baseAsset);
+      const existing = byBase.get(normBase);
+      if (!existing || (s.quoteAsset === 'USDT' && existing.quoteAsset !== 'USDT')) {
+        byBase.set(normBase, s);
+      }
+    }
+
+    const crypto = Array.from(byBase.values())
+      .map((item) => {
+        const normBase = normalizeCryptoBase(item.baseAsset);
+        const capInfo = marketCaps[normBase] || marketCaps[item.baseAsset] || null;
+        const ticker = tickers24h[item.symbol] || null;
+        return {
+          ...item,
+          sectionLabel: 'Crypto',
+          marketCap: capInfo?.marketCap ?? 0,
+          quoteVolume: ticker?.quoteVolume ?? 0,
+        };
+      })
+      .sort((a, b) => {
+        if (b.marketCap !== a.marketCap) return b.marketCap - a.marketCap;
+        if (b.quoteVolume !== a.quoteVolume) return b.quoteVolume - a.quoteVolume;
+        return a.symbol.localeCompare(b.symbol);
+      });
+
+    return [...crypto, ...stocks, ...commodities];
+  }, [symbols, marketCaps, stockMarketCaps, tickers24h]);
+
+  const isGlobalSearch = search.trim().length > 0 && coinsTab === 'all';
+
   const filteredSymbols = useMemo(() => {
     const keyword = search.trim().toUpperCase();
     if (!keyword) return assetClassSymbols;
-    return assetClassSymbols.filter((item) => (
+    const matches = allSearchableSymbols.filter((item) => (
       item.symbol.includes(keyword) ||
       item.baseAsset.includes(keyword) ||
       (TRADIFI_NAMES[item.baseAsset] || '').toUpperCase().includes(keyword) ||
       (TRADIFI_COMMODITY_NAMES[item.baseAsset] || '').toUpperCase().includes(keyword) ||
-      item.quoteAsset.includes(keyword)
+      item.quoteAsset.includes(keyword) ||
+      (item.sectionLabel || '').toUpperCase().includes(keyword)
     ));
-  }, [search, assetClassSymbols]);
+    // Prefer exact/prefix baseAsset matches at the top of search results.
+    return matches.sort((a, b) => {
+      const aExact = a.baseAsset === keyword ? 2 : (a.baseAsset.startsWith(keyword) || a.symbol.startsWith(keyword) ? 1 : 0);
+      const bExact = b.baseAsset === keyword ? 2 : (b.baseAsset.startsWith(keyword) || b.symbol.startsWith(keyword) ? 1 : 0);
+      if (bExact !== aExact) return bExact - aExact;
+      if (b.marketCap !== a.marketCap) return b.marketCap - a.marketCap;
+      if (b.quoteVolume !== a.quoteVolume) return b.quoteVolume - a.quoteVolume;
+      return a.symbol.localeCompare(b.symbol);
+    });
+  }, [search, assetClassSymbols, allSearchableSymbols]);
 
   const coinsListRows = useMemo(() => {
     return filteredSymbols.map((item) => {
       const ticker = tickers24h[item.symbol] || null;
-      const capRank = assetClass === 'crypto' || assetClass === 'stocks'
+      const capRank = !isGlobalSearch && (assetClass === 'crypto' || assetClass === 'stocks')
         ? assetClassSymbols.findIndex((s) => s.symbol === item.symbol) + 1
         : null;
+      const sectionLabel = item.sectionLabel || (
+        item.category === 'tradfi'
+          ? 'Stock'
+          : item.category === 'commodity'
+            ? 'Commodity'
+            : 'Crypto'
+      );
       return {
         symbol: item.symbol,
         baseAsset: item.baseAsset,
         quoteAsset: item.quoteAsset,
         category: item.category,
+        sectionLabel,
         displayName: TRADIFI_COMMODITY_NAMES[item.baseAsset] || TRADIFI_NAMES[item.baseAsset] || null,
         capRank: capRank && capRank > 0 ? capRank : null,
         lastPrice: ticker?.lastPrice ?? null,
         change24hPercent: ticker?.change24hPercent ?? null,
       };
     });
-  }, [assetClass, assetClassSymbols, filteredSymbols, tickers24h]);
+  }, [assetClass, assetClassSymbols, filteredSymbols, isGlobalSearch, tickers24h]);
 
   const activeCoinRows = useMemo(() => {
     if (coinsTab === 'favorites') {
@@ -1135,7 +1216,7 @@ export default function NewOrderPage() {
                       : 'text-[#848E9C] hover:text-white bg-[#0B0E11]'
                   }`}
                 >
-                  All ({assetClassSymbols.length})
+                  {isGlobalSearch ? `Results (${activeCoinRows.length})` : `All (${assetClassSymbols.length})`}
                 </button>
                 <button
                   type="button"
@@ -1209,6 +1290,11 @@ export default function NewOrderPage() {
                             <span className="text-[10px] text-[#848E9C]">/{row.quoteAsset}</span>
                           </div>
                           <div className="flex items-center gap-1 text-[10px] text-[#848E9C] truncate">
+                            {isGlobalSearch && row.sectionLabel && (
+                              <span className="px-1 py-0.2 rounded bg-[#2B3139] text-[#F0B90B]/90 font-medium text-[9px] shrink-0">
+                                {row.sectionLabel}
+                              </span>
+                            )}
                             {row.capRank && row.displayName ? (
                               <span className="truncate">
                                 <span className="text-[#F0B90B]/90 font-medium">#{row.capRank}</span> · {row.displayName}

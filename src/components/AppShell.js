@@ -52,17 +52,65 @@ function NavIcon({ path }) {
   );
 }
 
+function formatBanDuration(ms) {
+  if (!ms || ms <= 0) return '00:00:00';
+  const totalSec = Math.ceil(ms / 1000);
+  const days = Math.floor(totalSec / 86400);
+  const hrs = Math.floor((totalSec % 86400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const hms = [hrs, mins, secs].map((v) => String(v).padStart(2, '0')).join(':');
+  return days > 0 ? `${days}d ${hms}` : hms;
+}
+
 export default function AppShell({ children, progressData }) {
   const pathname = usePathname();
   const { settings } = usePortfolioSettings();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [banInfo, setBanInfo] = useState({ banUntil: 0, remainingMs: 0, fetchedAt: 0 });
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     try {
       setCollapsed(localStorage.getItem('sidebar_collapsed') === '1');
     } catch { /* ignore */ }
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const loadBanStatus = () => {
+      fetch('/api/futures?type=banStatus')
+        .then((r) => r.json())
+        .then((j) => {
+          if (!active || !j?.success) return;
+          const now = Date.now();
+          setBanInfo({
+            banUntil: j.data?.banUntil || 0,
+            remainingMs: j.data?.remainingMs || 0,
+            fetchedAt: now,
+          });
+          setNowMs(now);
+        })
+        .catch(() => {});
+    };
+    loadBanStatus();
+    const pollId = setInterval(loadBanStatus, 30_000);
+    return () => {
+      active = false;
+      clearInterval(pollId);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!banInfo.remainingMs) return;
+    const tickId = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(tickId);
+  }, [banInfo.remainingMs]);
+
+  const banRemainingMs = banInfo.remainingMs > 0
+    ? Math.max(0, banInfo.remainingMs - Math.max(0, nowMs - banInfo.fetchedAt))
+    : 0;
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -218,6 +266,18 @@ export default function AppShell({ children, progressData }) {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 flex-shrink-0">
+            {banRemainingMs > 0 && (
+              <Link
+                href="/settings"
+                title={`Binance IP ban lifts at ${new Date(banInfo.banUntil).toLocaleString()}`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-500/15 border border-red-500/40 text-red-300 text-[11px] font-semibold tabular-nums hover:bg-red-500/25 transition-colors whitespace-nowrap"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse" />
+                <span className="hidden sm:inline">IP Reopen:</span>
+                <span>{formatBanDuration(banRemainingMs)}</span>
+              </Link>
+            )}
+
             {progressData?.currentTradeNum && (
               <Link
                 href="/compound"

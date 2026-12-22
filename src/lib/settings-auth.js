@@ -18,7 +18,7 @@ const DEFAULT_SITE_PASSWORD = 'Bala@1994';
 const SETTINGS_AUTH_KEY = 'settings_lock_auth';
 const SETTINGS_SESSION_PREFIX = 'settings_lock_session:';
 const SETTINGS_SESSION_TTL = 8 * 60 * 60; // 8 hours
-const DEFAULT_SETTINGS_PASSWORD = 'Suba@1994';
+const DEFAULT_SETTINGS_PASSWORD = 'Suba@1234';
 
 function getScopeConfig(scope) {
   if (scope === 'settings') {

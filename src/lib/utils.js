@@ -26,7 +26,7 @@ export function useFetch(url, options = {}) {
       if (!isBackground) setLoading(true);
       setError(null);
       
-      const response = await fetch(url);
+      const response = await fetch(url, { cache: 'no-store' });
       const result = await response.json();
       
       if (result.success) {

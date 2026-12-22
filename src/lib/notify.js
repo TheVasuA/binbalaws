@@ -244,7 +244,7 @@ export function useNotify() {
   return ctx || { notify: () => {}, dismiss: () => {}, startAlarm: () => {}, stopAlarm: () => {} };
 }
 
-// ── Toast stack UI (bottom of page) ─────────────────────────────────────────
+// ── Toast stack UI (middle-left, clear of sidebar menu) ─────────────────────
 const LEVEL_STYLES = {
   info: 'bg-gray-800 border-blue-500/40 text-blue-200',
   success: 'bg-gray-800 border-green-500/40 text-green-200',
@@ -255,7 +255,7 @@ const LEVEL_ICON = { info: 'ℹ️', success: '✅', warning: '⚠️', danger: 
 
 function ToastStack({ toasts, onDismiss }) {
   return (
-    <div className="fixed bottom-4 left-4 z-[100] flex flex-col gap-2 w-[92%] max-w-sm pointer-events-none">
+    <div className="fixed left-4 top-1/2 -translate-y-1/2 lg:left-[17rem] z-[100] flex flex-col gap-2 w-[92%] max-w-sm pointer-events-none">
       {toasts.map((t) => (
         <div
           key={t.id}
