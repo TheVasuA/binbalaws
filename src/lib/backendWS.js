@@ -18,7 +18,7 @@ import { setFuturesLive } from '@/store/slices/futuresSlice';
  * fetch is heavier).
  */
 
-const REST_REFRESH_MS = 5 * 60_000;  // 5m — positions + SL/TP algo orders snapshot
+const REST_REFRESH_MS = 15_000;      // 15s — safety fallback poll for positions + SL/TP
 const BALANCE_REFRESH_MS = 60_000;   // 60s — balance/orders/dailyPnl safety poll
 
 const WS_URL = process.env.NEXT_PUBLIC_BINANCE_TESTNET === 'true'
@@ -51,7 +51,7 @@ export function useBackendFuturesStream() {
   // ─── REST: fetch account + positions + orders ─────────────────────────────
   const fetchAccount = useCallback(async (fresh = false) => {
     try {
-      const res = await fetch(`/api/futures?type=positions${fresh ? '&fresh=1' : ''}`);
+      const res = await fetch(`/api/futures?type=positions${fresh ? '&fresh=1' : ''}`, { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       if (!json.success) throw new Error(json.error || 'API error');
@@ -63,7 +63,7 @@ export function useBackendFuturesStream() {
       setLoaded(true);
 
       // Today's realized PnL for the circuit-breaker badge (best-effort).
-      fetch('/api/futures?type=dailyPnl')
+      fetch('/api/futures?type=dailyPnl', { cache: 'no-store' })
         .then((r) => r.json())
         .then((j) => { if (j.success && j.data) setDailyPnl(j.data); })
         .catch(() => { /* ignore */ });
@@ -92,9 +92,9 @@ export function useBackendFuturesStream() {
   const fetchBalanceAndOrders = useCallback(async () => {
     try {
       const [accRes, ordRes, pnlRes] = await Promise.all([
-        fetch('/api/futures?type=account'),
-        fetch('/api/futures?type=orders'),
-        fetch('/api/futures?type=dailyPnl'),
+        fetch('/api/futures?type=account', { cache: 'no-store' }),
+        fetch('/api/futures?type=orders', { cache: 'no-store' }),
+        fetch('/api/futures?type=dailyPnl', { cache: 'no-store' }),
       ]);
       const accJson = await accRes.json();
       const ordJson = await ordRes.json();
@@ -117,11 +117,28 @@ export function useBackendFuturesStream() {
     }
   }, []);
 
-  // ─── Full snapshot once on load, then every 5 minutes (positions + SL/TP) ──
+  // ─── Full snapshot on load, on tab focus/return, and every 15s fallback ──
   useEffect(() => {
     fetchAccount(); // immediate first fetch on browser load
-    const id = setInterval(fetchAccount, REST_REFRESH_MS);
-    return () => clearInterval(id);
+    const id = setInterval(() => fetchAccount(false), REST_REFRESH_MS);
+
+    let lastFocusSync = 0;
+    const syncOnReturn = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastFocusSync < 2000) return; // debounce rapid focus+visibility events
+      lastFocusSync = now;
+      fetchAccount(true);
+    };
+
+    window.addEventListener('focus', syncOnReturn);
+    document.addEventListener('visibilitychange', syncOnReturn);
+
+    return () => {
+      clearInterval(id);
+      window.removeEventListener('focus', syncOnReturn);
+      document.removeEventListener('visibilitychange', syncOnReturn);
+    };
   }, [fetchAccount]);
 
   // ─── Balance + orders safety refresh ──────────────────────────────────────
@@ -231,7 +248,7 @@ export function useBackendFuturesStream() {
 
     async function fetchOrdersNow() {
       try {
-        const res = await fetch('/api/futures?type=orders');
+        const res = await fetch('/api/futures?type=orders', { cache: 'no-store' });
         const json = await res.json();
         if (json.success && Array.isArray(json.data)) setOpenOrders(json.data);
       } catch { /* ignore */ }
@@ -261,6 +278,8 @@ export function useBackendFuturesStream() {
 
       ws.onopen = () => {
         console.log('[UserWS] ✅ Connected (live balance + orders)');
+        // Catch up immediately in case any exit/entry happened while disconnected.
+        fetchAccount(true);
         // Keepalive the listenKey every 30 min (Binance expires it after 60).
         clearInterval(keepaliveTimer);
         keepaliveTimer = setInterval(() => {
@@ -288,28 +307,49 @@ export function useBackendFuturesStream() {
             }));
           }
 
-          // Apply live position amount/entry changes so a new/closed position
-          // shows immediately (price/PnL still come from the miniTicker stream).
+          // Apply live position amount/entry changes immediately so a new/closed
+          // position shows up right away (keyed by symbol+side for Hedge mode).
           const posUpdates = msg.a?.P || [];
           if (posUpdates.length) {
+            let needsSnapshotRefresh = false;
             setPositions(prev => {
-              const map = new Map(prev.map(p => [p.symbol, p]));
+              const map = new Map(prev.map(p => [`${p.symbol}:${p.side}`, p]));
               posUpdates.forEach(u => {
                 const amt = parseFloat(u.pa);
-                if (!amt) { map.delete(u.s); return; } // position closed
-                const existing = map.get(u.s) || {};
-                map.set(u.s, {
+                const ps = String(u.ps || '').toUpperCase();
+                if (!amt) {
+                  if (ps === 'LONG' || ps === 'SHORT') {
+                    map.delete(`${u.s}:${ps}`);
+                  } else {
+                    // One-way mode (BOTH) — remove any entry for this symbol.
+                    for (const [key, val] of map.entries()) {
+                      if (val.symbol === u.s) map.delete(key);
+                    }
+                  }
+                  needsSnapshotRefresh = true;
+                  return;
+                }
+                const side = (ps === 'LONG' || ps === 'SHORT') ? ps : (amt > 0 ? 'LONG' : 'SHORT');
+                const key = `${u.s}:${side}`;
+                const existing = map.get(key) || {};
+                if (!existing.symbol) needsSnapshotRefresh = true;
+                map.set(key, {
                   ...existing,
                   symbol: u.s,
                   positionAmt: Math.abs(amt),
                   entryPrice: parseFloat(u.ep) || existing.entryPrice || 0,
-                  side: amt > 0 ? 'LONG' : 'SHORT',
+                  unrealizedProfit: Number.isFinite(parseFloat(u.up)) ? parseFloat(u.up) : (existing.unrealizedProfit || 0),
+                  side,
                   markPrice: existing.markPrice || parseFloat(u.ep) || 0,
                   leverage: existing.leverage || 0,
                 });
               });
               return [...map.values()];
             });
+            // Fetch fresh snapshot right away so leverage, liqPrice, SL/TP and orders sync.
+            if (needsSnapshotRefresh) {
+              fetchAccount(true);
+            }
           }
         }
 
