@@ -366,7 +366,7 @@ export default function FuturesPage() {
         <div className="bg-gray-900/90 rounded-2xl border border-gray-700/60 p-3 sm:p-4 shadow-lg">
           <p className="text-[10px] sm:text-xs text-gray-400 uppercase tracking-wider mb-1">Margin Balance</p>
           <p className="text-lg sm:text-2xl xl:text-3xl font-bold tabular-nums text-white truncate">
-            {formatCurrency(mergedAccount?.totalMarginBalance || 0, 2)}
+            {`${(mergedAccount?.totalMarginBalance || 0) < 0 ? '-' : ''}$ ${Math.abs(mergedAccount?.totalMarginBalance || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
           </p>
           <p className="text-[11px] sm:text-xs text-gray-500 mt-1 tabular-nums truncate">
             Wallet: {formatCurrency(walletBalance, 2)}

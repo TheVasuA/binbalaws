@@ -1,6 +1,8 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useDispatch } from 'react-redux';
+import { setFuturesLive } from '@/store/slices/futuresSlice';
 
 /**
  * Live Futures Portfolio Hook
@@ -31,6 +33,7 @@ function calcPnl(side, positionAmt, entryPrice, markPrice) {
 }
 
 export function useBackendFuturesStream() {
+  const dispatch = useDispatch();
   const [account, setAccount] = useState(null);
   const [positions, setPositions] = useState([]);
   const [openOrders, setOpenOrders] = useState([]);
@@ -132,7 +135,8 @@ export function useBackendFuturesStream() {
   }, [!!account, fetchBalanceAndOrders]);
 
   // ─── Compute live balance from positions ──────────────────────────────────
-  const liveAccount = account ? (() => {
+  const liveAccount = useMemo(() => {
+    if (!account) return null;
     const totalUnrealizedProfit = positions.reduce(
       (sum, p) => sum + (p.unrealizedProfit || 0), 0
     );
@@ -148,7 +152,18 @@ export function useBackendFuturesStream() {
       availableBalance,
       currentBalance: totalMarginBalance,
     };
-  })() : null;
+  }, [account, positions]);
+
+  // Keep shared Redux store (header Margin Balance, goal tracker, etc.) in sync
+  // with live WebSocket & 2s mark-price updates.
+  useEffect(() => {
+    if (!liveAccount) return;
+    dispatch(setFuturesLive({
+      account: liveAccount,
+      positions,
+      openOrders,
+    }));
+  }, [dispatch, liveAccount, positions, openOrders]);
 
   // ─── Live prices via 2s REST API poll for opened positions only ──────────
   useEffect(() => {

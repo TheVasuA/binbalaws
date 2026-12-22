@@ -1,6 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useDispatch } from 'react-redux';
+import { setFuturesLive } from '@/store/slices/futuresSlice';
 import { useFetch, formatCurrency } from '@/lib/utils';
 import { TRADIFI_NAMES, TRADIFI_COMMODITY_NAMES } from '@/lib/tradfi';
 import { useNotify } from '@/lib/notify';
@@ -236,6 +238,7 @@ export default function NewOrderPage() {
   const [goalTarget, setGoalTarget] = useState(25000);
   const [runningTab, setRunningTab] = useState('positions'); // 'positions' | 'orders'
 
+  const dispatch = useDispatch();
   const { settings } = usePortfolioSettings();
   const { notify } = useNotify();
   const orderAlertTimer = useRef(null);
@@ -338,6 +341,15 @@ export default function NewOrderPage() {
     data: positionsData,
     refetch: refetchPositions,
   } = useFetch('/api/futures?type=positions&fresh=1', { refreshInterval: POSITIONS_REFRESH_MS });
+
+  useEffect(() => {
+    if (!positionsData) return;
+    dispatch(setFuturesLive({
+      account: positionsData.account,
+      positions: positionsData.positions,
+      openOrders: positionsData.openOrders,
+    }));
+  }, [dispatch, positionsData]);
 
   const {
     data: openOrdersData,
@@ -1663,6 +1675,81 @@ export default function NewOrderPage() {
                 </div>
               </div>
 
+              {/* Highlighted Notional Value */}
+              <div className="bg-[#F0B90B]/10 border border-[#F0B90B]/35 rounded-md px-3 py-2.5 flex items-center justify-between">
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#F0B90B]">
+                    Notional Value
+                  </div>
+                  <div className="text-[10px] text-[#848E9C]">
+                    {usdtAmount || 0} USDT × {leverage}x
+                  </div>
+                </div>
+                <div className="text-xl sm:text-2xl font-extrabold text-[#F0B90B] tabular-nums tracking-tight">
+                  {formatCurrency(notionalValue, 2)}
+                </div>
+              </div>
+
+              {/* Error / Success Messages */}
+              {submitError && (
+                <div className="p-2.5 rounded bg-[#F6465D]/15 border border-[#F6465D]/40 text-xs text-[#F6465D]">
+                  {submitError}
+                </div>
+              )}
+
+              {submitResult && (
+                <div className="p-2.5 rounded bg-[#0ECB81]/15 border border-[#0ECB81]/40 text-xs text-[#0ECB81] space-y-1">
+                  <div className="font-semibold">Order Placed Successfully</div>
+                  <div className="text-[11px] text-[#EAECEF]">
+                    ID: {submitResult.order?.orderId} · {submitResult.order?.symbol} · Qty: {submitResult.order?.executedQty} · {submitResult.leverage?.leverage}x
+                  </div>
+                  {(submitResult.savedOrder?.requestedRisk?.stopLossPrice || submitResult.savedOrder?.requestedRisk?.takeProfitPrice) && (
+                    <div className="text-[11px] text-[#848E9C]">
+                      {submitResult.savedOrder.requestedRisk.stopLossPrice ? `SL: ${submitResult.savedOrder.requestedRisk.stopLossPrice} ` : ''}
+                      {submitResult.savedOrder.requestedRisk.takeProfitPrice ? `TP: ${submitResult.savedOrder.requestedRisk.takeProfitPrice}` : ''}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Submit Button */}
+              <button
+                type="submit"
+                disabled={submitting || openPositionCount >= maxOpenOrders}
+                className={`w-full py-2.5 rounded-md text-xs font-bold tracking-wide transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                  side === 'BUY'
+                    ? 'bg-[#0ECB81] hover:bg-[#0BB574] text-[#0B0E11]'
+                    : 'bg-[#F6465D] hover:bg-[#E03B50] text-white'
+                }`}
+              >
+                {submitting
+                  ? 'Placing Order...'
+                  : openPositionCount >= maxOpenOrders
+                    ? `Max Positions (${openPositionCount}/${maxOpenOrders})`
+                    : `${side === 'BUY' ? 'Buy / Long' : 'Sell / Short'} ${symbol}`}
+              </button>
+
+              <div className="border-t border-[#2B3139] pt-2 flex flex-col gap-1.5 text-[11px]">
+                <div className="flex justify-between">
+                  <span className="text-[#848E9C]">Est. Quantity</span>
+                  <span className="font-semibold text-white tabular-nums">
+                    {estimatedQuantity > 0 ? `${estimatedQuantity} ${selectedSymbol?.baseAsset || ''}` : '--'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#848E9C]">Est. Liq. Price</span>
+                  <span className="font-semibold text-[#F0B90B] tabular-nums">
+                    {liquidationPrice ? formatSmartPrice(liquidationPrice, pricePrecision) : '--'}
+                  </span>
+                </div>
+                {riskRewardRatio && (
+                  <div className="flex justify-between">
+                    <span className="text-[#848E9C]">Risk / Reward</span>
+                    <span className="font-semibold text-[#EAECEF] tabular-nums">1 : {riskRewardRatio}</span>
+                  </div>
+                )}
+              </div>
+
               {/* TP / SL Section (Optional - Manual) */}
               <div className="bg-[#0B0E11] border border-[#2B3139] rounded-md p-2.5 flex flex-col gap-2.5">
                 <div className="flex items-center justify-between">
@@ -1801,81 +1888,6 @@ export default function NewOrderPage() {
                   )}
                 </div>
               </div>
-
-              {/* Highlighted Notional Value & Order Summary */}
-              <div className="bg-[#F0B90B]/10 border border-[#F0B90B]/35 rounded-md px-3 py-2.5 flex items-center justify-between">
-                <div>
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#F0B90B]">
-                    Notional Value
-                  </div>
-                  <div className="text-[10px] text-[#848E9C]">
-                    {usdtAmount || 0} USDT × {leverage}x
-                  </div>
-                </div>
-                <div className="text-xl sm:text-2xl font-extrabold text-[#F0B90B] tabular-nums tracking-tight">
-                  {formatCurrency(notionalValue, 2)}
-                </div>
-              </div>
-
-              <div className="border-t border-[#2B3139] pt-2 flex flex-col gap-1.5 text-[11px]">
-                <div className="flex justify-between">
-                  <span className="text-[#848E9C]">Est. Quantity</span>
-                  <span className="font-semibold text-white tabular-nums">
-                    {estimatedQuantity > 0 ? `${estimatedQuantity} ${selectedSymbol?.baseAsset || ''}` : '--'}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#848E9C]">Est. Liq. Price</span>
-                  <span className="font-semibold text-[#F0B90B] tabular-nums">
-                    {liquidationPrice ? formatSmartPrice(liquidationPrice, pricePrecision) : '--'}
-                  </span>
-                </div>
-                {riskRewardRatio && (
-                  <div className="flex justify-between">
-                    <span className="text-[#848E9C]">Risk / Reward</span>
-                    <span className="font-semibold text-[#EAECEF] tabular-nums">1 : {riskRewardRatio}</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Error / Success Messages */}
-              {submitError && (
-                <div className="p-2.5 rounded bg-[#F6465D]/15 border border-[#F6465D]/40 text-xs text-[#F6465D]">
-                  {submitError}
-                </div>
-              )}
-
-              {submitResult && (
-                <div className="p-2.5 rounded bg-[#0ECB81]/15 border border-[#0ECB81]/40 text-xs text-[#0ECB81] space-y-1">
-                  <div className="font-semibold">Order Placed Successfully</div>
-                  <div className="text-[11px] text-[#EAECEF]">
-                    ID: {submitResult.order?.orderId} · {submitResult.order?.symbol} · Qty: {submitResult.order?.executedQty} · {submitResult.leverage?.leverage}x
-                  </div>
-                  {(submitResult.savedOrder?.requestedRisk?.stopLossPrice || submitResult.savedOrder?.requestedRisk?.takeProfitPrice) && (
-                    <div className="text-[11px] text-[#848E9C]">
-                      {submitResult.savedOrder.requestedRisk.stopLossPrice ? `SL: ${submitResult.savedOrder.requestedRisk.stopLossPrice} ` : ''}
-                      {submitResult.savedOrder.requestedRisk.takeProfitPrice ? `TP: ${submitResult.savedOrder.requestedRisk.takeProfitPrice}` : ''}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Submit Button */}
-              <button
-                type="submit"
-                disabled={submitting || openPositionCount >= maxOpenOrders}
-                className={`w-full py-2.5 rounded-md text-xs font-bold tracking-wide transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                  side === 'BUY'
-                    ? 'bg-[#0ECB81] hover:bg-[#0BB574] text-[#0B0E11]'
-                    : 'bg-[#F6465D] hover:bg-[#E03B50] text-white'
-                }`}
-              >
-                {submitting
-                  ? 'Placing Order...'
-                  : openPositionCount >= maxOpenOrders
-                    ? `Max Positions (${openPositionCount}/${maxOpenOrders})`
-                    : `${side === 'BUY' ? 'Buy / Long' : 'Sell / Short'} ${symbol}`}
-              </button>
             </form>
           </aside>
         </div>

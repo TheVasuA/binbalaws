@@ -47,6 +47,7 @@ function DashboardShell({ children }) {
 
     return {
       currentBalance,
+      marginBalance: futuresAccount ? (Number(futuresAccount.totalMarginBalance) || currentBalance) : null,
       targetAmount: goalTarget,
       completedTrades: completedCount,
       totalTrades,

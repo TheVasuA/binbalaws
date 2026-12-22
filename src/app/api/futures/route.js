@@ -299,6 +299,10 @@ export async function GET(request) {
             try {
               await redis.set('cache:snapshot', data, { ex: 20 });
               await redis.set('stale:snapshot', data, { ex: 24 * 60 * 60 });
+              if (data?.account) {
+                await redis.set('cache:account', data.account, { ex: 20 });
+                await redis.set('stale:account', data.account, { ex: 24 * 60 * 60 });
+              }
             } catch { /* ignore */ }
           } catch (err) {
             await recordBanIfRateLimited(err);

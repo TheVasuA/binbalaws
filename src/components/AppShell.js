@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import ForceCloseAllButton from '@/components/ForceCloseAllButton';
 import { usePortfolioSettings } from '@/lib/settings';
+import { formatCurrency } from '@/lib/utils';
 
 const NAV_GROUPS = [
   {
@@ -107,6 +108,8 @@ export default function AppShell({ children, progressData }) {
     const tickId = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(tickId);
   }, [banInfo.remainingMs]);
+
+  const marginBalance = progressData?.marginBalance ?? null;
 
   const banRemainingMs = banInfo.remainingMs > 0
     ? Math.max(0, banInfo.remainingMs - Math.max(0, nowMs - banInfo.fetchedAt))
@@ -290,15 +293,21 @@ export default function AppShell({ children, progressData }) {
               </Link>
             )}
 
-            <span
-              className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
-                isTestnet
-                  ? 'bg-yellow-500/15 text-yellow-400 border-yellow-500/40'
-                  : 'bg-green-500/15 text-green-400 border-green-500/40'
-              }`}
+            <div
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-yellow-500/10 border border-yellow-500/40 whitespace-nowrap"
+              title="Live Futures Margin Balance"
             >
-              {isTestnet ? 'Testnet' : 'Personal Live'}
-            </span>
+              <span className="hidden sm:inline text-xs text-yellow-200/80 font-medium">Margin:</span>
+              <span className="text-base sm:text-lg font-extrabold text-yellow-400 tabular-nums leading-none">
+                {marginBalance === null ? '…' : formatCurrency(Math.round(marginBalance), 0)}
+              </span>
+            </div>
+
+            {isTestnet && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold border bg-yellow-500/15 text-yellow-400 border-yellow-500/40">
+                Testnet
+              </span>
+            )}
 
             {pathname !== '/new-order' && (
               <Link
