@@ -336,7 +336,7 @@ export default function FuturesPage() {
   }
 
   return (
-    <div className="max-w-screen-2xl mx-auto px-3 sm:px-6 lg:px-8 py-5 space-y-6">
+    <div className="max-w-screen-2xl mx-auto px-3 sm:px-6 lg:px-8 py-3 space-y-3">
       {/* ═══ Alert Status Pills ═══════════════════════════════════════════════ */}
       {(positionsOverLimit || breakerTripped || breakerNear) && (
         <div className="flex flex-wrap items-center gap-2">
@@ -361,57 +361,53 @@ export default function FuturesPage() {
         </div>
       )}
 
-      {/* ═══ KPI Summary Grid ═════════════════════════════════════════════════ */}
-      <section className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-4">
-        <div className="bg-gray-900/90 rounded-2xl border border-gray-700/60 p-3 sm:p-4 shadow-lg">
-          <p className="text-[10px] sm:text-xs text-gray-400 uppercase tracking-wider mb-1">Margin Balance</p>
-          <p className="text-lg sm:text-2xl xl:text-3xl font-bold tabular-nums text-white truncate">
+      {/* ═══ Compact KPI & Daily Guardrails Row ═══════════════════════════════ */}
+      <section className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2">
+        <div className="bg-gray-900/90 rounded-xl border border-yellow-500/40 px-3 py-2 shadow flex flex-col justify-center">
+          <p className="text-xl sm:text-2xl font-extrabold tabular-nums text-yellow-400 truncate leading-tight">
             {`${(mergedAccount?.totalMarginBalance || 0) < 0 ? '-' : ''}$ ${Math.abs(mergedAccount?.totalMarginBalance || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
           </p>
-          <p className="text-[11px] sm:text-xs text-gray-500 mt-1 tabular-nums truncate">
+          <p className="text-[10px] text-gray-500 mt-0.5 tabular-nums truncate leading-tight">
             Wallet: {formatCurrency(walletBalance, 2)}
           </p>
         </div>
 
-        <div className="bg-gray-900/90 rounded-2xl border border-gray-700/60 p-3 sm:p-4 shadow-lg">
-          <p className="text-[10px] sm:text-xs text-gray-400 uppercase tracking-wider mb-1">Unrealized PnL</p>
-          <p className={`text-lg sm:text-2xl xl:text-3xl font-bold tabular-nums truncate transition-colors duration-300 ${
+        <div className="bg-gray-900/90 rounded-xl border border-gray-700/60 px-3 py-2 shadow">
+          <p className="text-[10px] text-gray-400 uppercase tracking-wider leading-tight">Unrealized PnL</p>
+          <p className={`text-sm sm:text-base font-bold tabular-nums truncate mt-0.5 leading-tight transition-colors duration-300 ${
             liveUnrealized >= 0 ? 'text-green-400' : 'text-red-400'
           }`}>
             {liveUnrealized >= 0 ? '+' : ''}
             {formatCurrency(liveUnrealized)}
           </p>
-          <p className="text-[11px] sm:text-xs text-gray-500 mt-1">
+          <p className="text-[10px] text-gray-500 mt-0.5 leading-tight">
             {openPositionCount} open position{openPositionCount === 1 ? '' : 's'}
           </p>
         </div>
 
-        <div className="bg-gray-900/90 rounded-2xl border border-gray-700/60 p-3 sm:p-4 shadow-lg">
-          <p className="text-[10px] sm:text-xs text-gray-400 uppercase tracking-wider mb-1">Available Margin</p>
-          <p className="text-lg sm:text-2xl xl:text-3xl font-bold tabular-nums text-white truncate">
+        <div className="bg-gray-900/90 rounded-xl border border-gray-700/60 px-3 py-2 shadow">
+          <p className="text-[10px] text-gray-400 uppercase tracking-wider leading-tight">Available Margin</p>
+          <p className="text-sm sm:text-base font-bold tabular-nums text-white truncate mt-0.5 leading-tight">
             {formatCurrency(mergedAccount?.availableBalance || 0, 2)}
           </p>
-          <p className="text-[11px] sm:text-xs text-gray-500 mt-1 tabular-nums truncate">
+          <p className="text-[10px] text-gray-500 mt-0.5 tabular-nums truncate leading-tight">
             Init: {formatCurrency(mergedAccount?.totalInitialMargin || 0, 2)}
           </p>
         </div>
 
-        <div className="bg-gray-900/90 rounded-2xl border border-gray-700/60 p-3 sm:p-4 shadow-lg">
-          <p className="text-[10px] sm:text-xs text-gray-400 uppercase tracking-wider mb-1">Today&apos;s Net PnL</p>
-          <p className={`text-lg sm:text-2xl xl:text-3xl font-bold tabular-nums truncate ${
+        <div className="bg-gray-900/90 rounded-xl border border-gray-700/60 px-3 py-2 shadow">
+          <p className="text-[10px] text-gray-400 uppercase tracking-wider leading-tight">Today&apos;s Net PnL</p>
+          <p className={`text-sm sm:text-base font-bold tabular-nums truncate mt-0.5 leading-tight ${
             todayNet >= 0 ? 'text-green-400' : 'text-red-400'
           }`}>
             {todayNet >= 0 ? '+' : ''}
             {formatCurrency(todayNet)}
           </p>
-          <p className="text-[11px] sm:text-xs text-gray-500 mt-1 tabular-nums truncate">
+          <p className="text-[10px] text-gray-500 mt-0.5 tabular-nums truncate leading-tight">
             Realized: {todayRealized >= 0 ? '+' : ''}{formatCurrency(todayRealized)}
           </p>
         </div>
-      </section>
 
-      {/* ═══ Daily Guardrails (Target & Loss Limit) ═══════════════════════════ */}
-      <section className="bg-gray-900/80 rounded-2xl border border-gray-700/60 p-3 sm:p-4 grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
         {/* Today's Target (compound rule) */}
         {(() => {
           const hit = todayTargetUsd > 0 && todayProfit >= todayTargetUsd;
@@ -419,24 +415,24 @@ export default function FuturesPage() {
             ? Math.min((todayProfit / todayTargetUsd) * 100, 100)
             : 0;
           return (
-            <div>
-              <div className="flex items-center justify-between text-xs mb-1.5">
-                <span className="text-gray-400 font-medium uppercase tracking-wider">
-                  Today&apos;s Target ({compoundPercent}%)
+            <div className="bg-gray-900/90 rounded-xl border border-gray-700/60 px-3 py-2 shadow flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10px] text-gray-400 uppercase tracking-wider leading-tight truncate">
+                  Target ({compoundPercent}%)
                 </span>
-                <span className={`tabular-nums font-semibold ${hit ? 'text-green-400' : 'text-gray-300'}`}>
-                  {formatCurrency(todayProfit)} / {formatCurrency(todayTargetUsd)}
+                <span className={`text-[10px] tabular-nums font-semibold leading-tight ${hit ? 'text-green-400' : 'text-gray-300'}`}>
+                  {pct.toFixed(0)}%
                 </span>
               </div>
-              <div className="relative w-full bg-gray-700/60 rounded-full h-2.5 overflow-hidden flex justify-end">
+              <p className={`text-xs font-bold tabular-nums truncate mt-0.5 leading-tight ${hit ? 'text-green-400' : 'text-gray-200'}`}>
+                {formatCurrency(todayProfit)} / {formatCurrency(todayTargetUsd)}
+              </p>
+              <div className="relative w-full bg-gray-700/60 rounded-full h-1.5 overflow-hidden mt-1">
                 <div
-                  className="h-full rounded-full bg-gradient-to-l from-green-500 to-emerald-400 transition-all duration-500"
+                  className="h-full rounded-full bg-gradient-to-r from-green-500 to-emerald-400 transition-all duration-500"
                   style={{ width: `${Math.max(pct, todayProfit > 0 ? 3 : 0)}%` }}
                 />
               </div>
-              <p className="text-[11px] text-gray-500 mt-1">
-                {hit ? '🎯 Target reached for today!' : `${pct.toFixed(0)}% of daily target`}
-              </p>
             </div>
           );
         })()}
@@ -447,34 +443,32 @@ export default function FuturesPage() {
             ? Math.min((todayLoss / dailyLossLimitUsd) * 100, 100)
             : 0;
           return (
-            <div>
-              <div className="flex items-center justify-between text-xs mb-1.5">
-                <span className="text-gray-400 font-medium uppercase tracking-wider">
-                  Daily Loss Limit ({dailyLossLimitPercent}%)
+            <div className="bg-gray-900/90 rounded-xl border border-gray-700/60 px-3 py-2 shadow flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10px] text-gray-400 uppercase tracking-wider leading-tight truncate">
+                  Loss Limit ({dailyLossLimitPercent}%)
                 </span>
-                <span className={`tabular-nums font-semibold ${used >= 70 ? 'text-red-400' : 'text-gray-300'}`}>
-                  {formatCurrency(todayLoss)} / {formatCurrency(dailyLossLimitUsd)}
+                <span className={`text-[10px] tabular-nums font-semibold leading-tight ${used >= 70 ? 'text-red-400' : 'text-gray-300'}`}>
+                  {used.toFixed(0)}%
                 </span>
               </div>
-              <div className="relative w-full bg-gray-700/60 rounded-full h-2.5 overflow-hidden">
+              <p className={`text-xs font-bold tabular-nums truncate mt-0.5 leading-tight ${used >= 70 ? 'text-red-400' : 'text-gray-200'}`}>
+                {formatCurrency(todayLoss)} / {formatCurrency(dailyLossLimitUsd)}
+              </p>
+              <div className="relative w-full bg-gray-700/60 rounded-full h-1.5 overflow-hidden mt-1">
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-red-600 to-red-400 transition-all duration-500"
                   style={{ width: `${Math.max(used, todayLoss > 0 ? 3 : 0)}%` }}
                 />
               </div>
-              <p className="text-[11px] text-gray-500 mt-1">
-                {used >= 100
-                  ? 'Limit hit — new orders blocked'
-                  : `${used.toFixed(0)}% of daily limit used`}
-              </p>
             </div>
           );
         })()}
       </section>
 
       {/* ═══ Open Positions ═══════════════════════════════════════════════════ */}
-      <section className="bg-gray-800/50 rounded-2xl border border-gray-700 p-4 md:p-6">
-        <div className="flex items-center justify-between mb-4">
+      <section className="bg-gray-800/50 rounded-2xl border border-gray-700 p-3 md:p-4">
+        <div className="flex items-center justify-between mb-2.5">
           <div className="flex items-center gap-2.5">
             <h2 className="text-lg font-semibold text-white">Open Positions</h2>
             <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-gray-700/70 text-gray-300 tabular-nums">
