@@ -266,7 +266,7 @@ function useFuturesStreamInternal() {
 
       let gotMessage = false;
       try {
-        ws = new WebSocket(`${WS_URL}/ws/!markPrice@arr@1s`);
+        ws = new WebSocket(`${WS_URL}/market/ws/!markPrice@arr@1s`);
         wsRef.current = ws;
       } catch {
         setWsConnected(false);
