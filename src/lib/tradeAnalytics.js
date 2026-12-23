@@ -171,21 +171,43 @@ export function advancedStats(trades) {
   return { ...s, expectancy, maxWinStreak: maxW, maxLossStreak: maxL };
 }
 
-// PnL grouped by day of the week (Sun..Sat).
+// PnL grouped by day of the week, rotated so the most recent trade day is on the right.
 export function buildByWeekday(trades) {
   const names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const acc = names.map((name) => ({ name, pnl: 0, count: 0, wins: 0 }));
+  const acc = names.map((name, idx) => ({ name, dayIdx: idx, pnl: 0, count: 0, wins: 0, lastTs: 0 }));
+  let latestDayIdx = new Date().getDay();
+  let maxTs = 0;
+
   for (const t of trades || []) {
-    const d = new Date(t.timestamp).getDay();
+    const ts = Number(t.timestamp) || 0;
+    const d = new Date(ts).getDay();
     const v = Number(t.income) || 0;
     acc[d].pnl += v;
     acc[d].count += 1;
     if (v >= 0) acc[d].wins += 1;
+    if (ts > acc[d].lastTs) acc[d].lastTs = ts;
+    if (ts > maxTs) {
+      maxTs = ts;
+      latestDayIdx = d;
+    }
   }
-  return acc.map((a) => ({
-    ...a,
+
+  // Rotate so latestDayIdx appears last (far right).
+  const ordered = [];
+  for (let i = 1; i <= 7; i += 1) {
+    ordered.push(acc[(latestDayIdx + i) % 7]);
+  }
+
+  return ordered.map((a) => ({
+    name: a.name,
     pnl: Number(a.pnl.toFixed(2)),
+    count: a.count,
+    wins: a.wins,
     winRate: a.count ? Number(((a.wins / a.count) * 100).toFixed(0)) : 0,
+    lastTs: a.lastTs,
+    lastDate: a.lastTs
+      ? new Date(a.lastTs).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+      : null,
   }));
 }
 
@@ -203,7 +225,7 @@ function formatHourShort(h) {
   return `${h - 12}p`;
 }
 
-// PnL grouped by hour of day (0..23) with formatted time, session, and last trade date.
+// PnL grouped by hour of day (0..23), rotated so the most recent trade hour is on the right.
 export function buildByHour(trades) {
   const acc = Array.from({ length: 24 }, (_, h) => ({
     hour: h,
@@ -215,6 +237,9 @@ export function buildByHour(trades) {
     wins: 0,
     lastTs: 0,
   }));
+  let latestHour = new Date().getHours();
+  let maxTs = 0;
+
   for (const t of trades || []) {
     const ts = Number(t.timestamp) || 0;
     const h = new Date(ts).getHours();
@@ -223,8 +248,19 @@ export function buildByHour(trades) {
     acc[h].count += 1;
     if (v >= 0) acc[h].wins += 1;
     if (ts > acc[h].lastTs) acc[h].lastTs = ts;
+    if (ts > maxTs) {
+      maxTs = ts;
+      latestHour = h;
+    }
   }
-  return acc.map((a) => ({
+
+  // Rotate so latestHour appears last (far right).
+  const ordered = [];
+  for (let i = 1; i <= 24; i += 1) {
+    ordered.push(acc[(latestHour + i) % 24]);
+  }
+
+  return ordered.map((a) => ({
     ...a,
     pnl: Number(a.pnl.toFixed(2)),
     winRate: a.count > 0 ? Number(((a.wins / a.count) * 100).toFixed(0)) : 0,
@@ -234,7 +270,7 @@ export function buildByHour(trades) {
   }));
 }
 
-// PnL grouped by market time session.
+// PnL grouped by market time session, ordered so the most recently traded session is on the right.
 export function buildBySession(trades) {
   const defs = [
     { id: 'overnight', name: 'Overnight', window: '00:00 – 06:00', match: (h) => h >= 0 && h < 6 },
@@ -242,35 +278,38 @@ export function buildBySession(trades) {
     { id: 'london', name: 'London / EU', window: '13:00 – 18:00', match: (h) => h >= 13 && h < 18 },
     { id: 'us', name: 'US / NY', window: '18:00 – 00:00', match: (h) => h >= 18 && h < 24 },
   ];
-  return defs.map((d) => {
-    let pnl = 0;
-    let count = 0;
-    let wins = 0;
-    let minTs = Infinity;
-    let maxTs = -Infinity;
-    for (const t of trades || []) {
-      const ts = Number(t.timestamp) || 0;
-      const h = new Date(ts).getHours();
-      if (!d.match(h)) continue;
-      const v = Number(t.income) || 0;
-      pnl += v;
-      count += 1;
-      if (v >= 0) wins += 1;
-      if (ts < minTs) minTs = ts;
-      if (ts > maxTs) maxTs = ts;
-    }
-    const fmt = (ts) => new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    return {
-      id: d.id,
-      name: d.name,
-      window: d.window,
-      pnl: Number(pnl.toFixed(2)),
-      count,
-      wins,
-      winRate: count > 0 ? Number(((wins / count) * 100).toFixed(0)) : 0,
-      dateSpan: count > 0 ? (fmt(minTs) === fmt(maxTs) ? fmt(minTs) : `${fmt(minTs)} – ${fmt(maxTs)}`) : 'No trades',
-    };
-  });
+  return defs
+    .map((d) => {
+      let pnl = 0;
+      let count = 0;
+      let wins = 0;
+      let minTs = Infinity;
+      let maxTs = -Infinity;
+      for (const t of trades || []) {
+        const ts = Number(t.timestamp) || 0;
+        const h = new Date(ts).getHours();
+        if (!d.match(h)) continue;
+        const v = Number(t.income) || 0;
+        pnl += v;
+        count += 1;
+        if (v >= 0) wins += 1;
+        if (ts < minTs) minTs = ts;
+        if (ts > maxTs) maxTs = ts;
+      }
+      const fmt = (ts) => new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      return {
+        id: d.id,
+        name: d.name,
+        window: d.window,
+        pnl: Number(pnl.toFixed(2)),
+        count,
+        wins,
+        winRate: count > 0 ? Number(((wins / count) * 100).toFixed(0)) : 0,
+        lastTs: maxTs > 0 ? maxTs : 0,
+        dateSpan: count > 0 ? (fmt(minTs) === fmt(maxTs) ? fmt(minTs) : `${fmt(minTs)} – ${fmt(maxTs)}`) : 'No trades',
+      };
+    })
+    .sort((a, b) => a.lastTs - b.lastTs);
 }
 
 // Best / worst single day by net PnL (uses daily buckets).
