@@ -336,7 +336,7 @@ export default function FuturesPage() {
   }
 
   return (
-    <div className="max-w-screen-2xl mx-auto px-3 sm:px-6 lg:px-8 py-3 space-y-3">
+    <div className="max-w-[2200px] w-full mx-auto px-2.5 sm:px-4 lg:px-6 2xl:px-8 py-3 space-y-3">
       {/* ═══ Alert Status Pills ═══════════════════════════════════════════════ */}
       {(positionsOverLimit || breakerTripped || breakerNear) && (
         <div className="flex flex-wrap items-center gap-2">
@@ -362,9 +362,9 @@ export default function FuturesPage() {
       )}
 
       {/* ═══ Compact KPI & Daily Guardrails Row ═══════════════════════════════ */}
-      <section className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2">
+      <section className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2 2xl:gap-3">
         <div className="bg-gray-900/90 rounded-xl border border-yellow-500/40 px-3 py-2 shadow flex flex-col justify-center">
-          <p className="text-xl sm:text-2xl font-extrabold tabular-nums text-yellow-400 truncate leading-tight">
+          <p className="text-lg sm:text-xl xl:text-2xl 2xl:text-[26px] font-extrabold tabular-nums text-yellow-400 truncate leading-tight">
             {`${(mergedAccount?.totalMarginBalance || 0) < 0 ? '-' : ''}$ ${Math.abs(mergedAccount?.totalMarginBalance || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
           </p>
           <p className="text-[10px] text-gray-500 mt-0.5 tabular-nums truncate leading-tight">
@@ -467,22 +467,7 @@ export default function FuturesPage() {
       </section>
 
       {/* ═══ Open Positions ═══════════════════════════════════════════════════ */}
-      <section className="bg-gray-800/50 rounded-2xl border border-gray-700 p-3 md:p-4">
-        <div className="flex items-center justify-between mb-2.5">
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-lg font-semibold text-white">Open Positions</h2>
-            <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-gray-700/70 text-gray-300 tabular-nums">
-              {openPositionCount}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={refetchPositions}
-            className="px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-700/60 hover:bg-gray-700 text-gray-200 transition-colors"
-          >
-            Refresh
-          </button>
-        </div>
+      <section className="bg-gray-800/50 rounded-2xl border border-gray-700 p-2 md:p-3">
         {!hasData ? (
           <div className="flex justify-center py-8">
             <div className="w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
@@ -496,6 +481,11 @@ export default function FuturesPage() {
         )}
       </section>
 
+      {/* ═══ Position Charts ══════════════════════════════════════════════════ */}
+      {futuresPositions && futuresPositions.length > 0 && (
+        <PositionCharts positions={futuresPositions} />
+      )}
+
       {/* ═══ Risk Analysis ════════════════════════════════════════════════════ */}
       <section>
         <h2 className="text-lg font-semibold text-white mb-3">Futures Risk Analysis</h2>
@@ -507,11 +497,6 @@ export default function FuturesPage() {
           <FuturesRiskMetrics metrics={futuresRiskMetrics} account={futuresAccount} positions={futuresPositions} />
         )}
       </section>
-
-      {/* ═══ Position Charts ══════════════════════════════════════════════════ */}
-      {futuresPositions && futuresPositions.length > 0 && (
-        <PositionCharts positions={futuresPositions} />
-      )}
 
       {/* ═══ Error Toast ══════════════════════════════════════════════════════ */}
       {displayError && (
@@ -538,7 +523,7 @@ export default function FuturesPage() {
           {openPositionCount === 0
             ? '○ No open positions'
             : wsConnected
-              ? '● Live (2s REST)'
+              ? '● Live (1s WS)'
               : '○ Connecting...'}
         </span>
       </footer>

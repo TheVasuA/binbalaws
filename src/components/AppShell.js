@@ -252,7 +252,7 @@ export default function AppShell({ children, progressData }) {
       {/* ── Main Content Area ──────────────────────────────────────────────── */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 h-14 bg-gray-800/80 backdrop-blur-md border-b border-gray-700 px-3 sm:px-6 flex items-center justify-between gap-3">
+        <header className="sticky top-0 z-30 h-14 bg-gray-800/80 backdrop-blur-md border-b border-gray-700 px-2.5 sm:px-5 lg:px-6 2xl:px-8 flex items-center justify-between gap-2 sm:gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -274,12 +274,12 @@ export default function AppShell({ children, progressData }) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 flex-shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 flex-shrink-0">
             {banRemainingMs > 0 && (
               <Link
                 href="/settings"
                 title={`Binance IP ban lifts at ${new Date(banInfo.banUntil).toLocaleString()}`}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-500/15 border border-red-500/40 text-red-300 text-[11px] font-semibold tabular-nums hover:bg-red-500/25 transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-red-500/15 border border-red-500/40 text-red-300 text-[10px] sm:text-[11px] font-semibold tabular-nums hover:bg-red-500/25 transition-colors whitespace-nowrap"
               >
                 <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse" />
                 <span className="hidden sm:inline">IP Reopen:</span>
@@ -316,7 +316,7 @@ export default function AppShell({ children, progressData }) {
             )}
 
             <div
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-yellow-500/10 border border-yellow-500/40 whitespace-nowrap"
+              className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full bg-yellow-500/10 border border-yellow-500/40 whitespace-nowrap"
               title={
                 banRemainingMs > 0
                   ? 'IP banned — showing cached balance'
@@ -326,7 +326,7 @@ export default function AppShell({ children, progressData }) {
               }
             >
               <span
-                className={`w-2 h-2 rounded-full flex-shrink-0 ${
+                className={`w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full flex-shrink-0 ${
                   banRemainingMs > 0
                     ? 'bg-red-400 animate-pulse'
                     : wsConnected
@@ -335,7 +335,7 @@ export default function AppShell({ children, progressData }) {
                 }`}
               />
               <span className="hidden sm:inline text-xs text-yellow-200/80 font-medium">Margin:</span>
-              <span className="text-base sm:text-lg font-extrabold text-yellow-400 tabular-nums leading-none">
+              <span className="text-sm sm:text-lg font-extrabold text-yellow-400 tabular-nums leading-none">
                 {marginBalance === null ? '…' : formatCurrency(Math.round(marginBalance), 0)}
               </span>
             </div>
@@ -349,9 +349,10 @@ export default function AppShell({ children, progressData }) {
             {pathname !== '/new-order' && (
               <Link
                 href="/new-order"
-                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors shadow-sm"
+                className="px-2 sm:px-3 py-1 sm:py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] sm:text-xs font-semibold transition-colors shadow-sm whitespace-nowrap"
               >
-                + New Order
+                <span className="sm:hidden">+ Order</span>
+                <span className="hidden sm:inline">+ New Order</span>
               </Link>
             )}
           </div>

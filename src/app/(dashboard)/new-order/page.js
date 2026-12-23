@@ -985,7 +985,7 @@ export default function NewOrderPage() {
 
   return (
     <div className="min-h-screen bg-[#0B0E11] text-[#EAECEF] px-2 sm:px-4 py-3">
-      <div className="max-w-[1920px] mx-auto flex flex-col gap-2">
+      <div className="max-w-[2200px] w-full mx-auto px-2 sm:px-3 lg:px-4 2xl:px-6 flex flex-col gap-2 2xl:gap-3">
         {/* ── TOP BINANCE TICKER HEADER BAR ──────────────────────────────────── */}
         <header className="bg-[#161A1E] border border-[#2B3139] rounded-lg px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
           {/* Left: Selected Pair + Live Price */}
@@ -1158,9 +1158,9 @@ export default function NewOrderPage() {
         </div>
 
         {/* ── MAIN 3-COLUMN TERMINAL GRID ─────────────────────────────────────── */}
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-2">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 2xl:gap-3">
           {/* ── LEFT PANEL: MARKETS LIST (CRYPTO / US STOCKS / COMMODITIES) ── */}
-          <aside className="xl:col-span-3 bg-[#161A1E] border border-[#2B3139] rounded-lg flex flex-col h-[540px] xl:h-[740px] overflow-hidden">
+          <aside className="lg:col-span-3 xl:col-span-3 2xl:col-span-2 bg-[#161A1E] border border-[#2B3139] rounded-lg flex flex-col h-[340px] sm:h-[420px] lg:h-[680px] xl:h-[740px] 2xl:h-[820px] overflow-hidden">
             {/* Asset Class Tabs */}
             <div className="px-2.5 pt-2.5 pb-2 border-b border-[#2B3139] flex items-center justify-between gap-1">
               <div className="flex items-center gap-1 bg-[#0B0E11] p-1 rounded-md w-full">
@@ -1337,7 +1337,7 @@ export default function NewOrderPage() {
           </aside>
 
           {/* ── CENTER PANEL: TRADINGVIEW CHART + ACCOUNT / MILESTONE STRIP ───── */}
-          <section className="xl:col-span-6 flex flex-col gap-2">
+          <section className="lg:col-span-6 xl:col-span-6 2xl:col-span-7 flex flex-col gap-2">
             {/* Chart Container */}
             <div className="bg-[#161A1E] border border-[#2B3139] rounded-lg flex flex-col overflow-hidden">
               {/* Timeframe Toolbar */}
@@ -1365,7 +1365,7 @@ export default function NewOrderPage() {
               </div>
 
               {/* TradingView Embed */}
-              <div className="h-[420px] sm:h-[520px] w-full bg-[#161A1E]">
+              <div className="h-[340px] sm:h-[460px] lg:h-[500px] xl:h-[520px] 2xl:h-[640px] w-full bg-[#161A1E]">
                 <TradingViewChart symbol={symbol} interval={chartInterval} />
               </div>
             </div>
@@ -1491,7 +1491,7 @@ export default function NewOrderPage() {
           </section>
 
           {/* ── RIGHT PANEL: BINANCE ORDER TICKET ─────────────────────────────── */}
-          <aside className="xl:col-span-3 bg-[#161A1E] border border-[#2B3139] rounded-lg p-3.5 flex flex-col justify-between h-fit">
+          <aside className="lg:col-span-3 xl:col-span-3 2xl:col-span-3 bg-[#161A1E] border border-[#2B3139] rounded-lg p-3 sm:p-3.5 flex flex-col justify-between h-fit">
             <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
               {/* Top Header */}
               <div className="flex items-center justify-between">

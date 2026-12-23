@@ -308,7 +308,7 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
   }
       {/* Pending Limit Orders - Mobile Card View */}
       {pendingOrders.length > 0 && (
-        <div className="block md:hidden space-y-4 mt-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:hidden gap-4 mt-6">
           {pendingOrders.map((order, idx) => (
             <div key={`pending-mobile-${order.orderId || idx}`} className="bg-gray-900 rounded-lg p-4 border border-yellow-700">
               <div className="flex items-center gap-2 mb-2">
@@ -402,7 +402,7 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
   return (
     <>
       {/* Mobile Card View */}
-      <div className="block md:hidden space-y-3">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:hidden gap-3">
         {sortedPositions.map((position, index) => (
           <div 
             key={`mobile-${position.symbol}-${index}`}
@@ -762,96 +762,93 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
         ))}
       </div>
 
-      <div className="hidden md:block overflow-x-auto">
+      <div className="hidden lg:block overflow-x-auto">
         <table className="w-full">
           <thead>
-            <tr className="border-b border-gray-700">
-              <th className="text-right py-2 px-3 text-gray-400 font-medium text-sm">Entry Price</th>
-              <th className="text-right py-2 px-3 text-gray-400 font-medium text-sm">Mark Price</th>
-              <th className="text-right py-2 px-3 text-gray-400 font-medium text-sm">Target</th>
-              <th className="text-right py-2 px-3 text-gray-400 font-medium text-sm">Stop Loss</th>
-              <th className="text-right py-2 px-3 text-gray-400 font-medium text-sm">Liq. Price</th>
-              <th className="text-center py-2 px-3 text-gray-400 font-medium text-sm">Leverage</th>
-              <th className="border-l border-gray-700 text-left py-2 px-3 text-gray-400 font-medium text-sm">Symbol</th>
-              <th className=" text-right py-2 px-3 text-gray-400 font-medium text-sm">PnL</th>
-              <th className=" text-right py-2 px-3 text-gray-400 font-medium text-sm">USDT</th>
-              <th className="text-center py-2 px-2 text-gray-400 font-medium text-sm"></th>
+            <tr className="border-b border-gray-700 text-xs">
+              <th className="text-right py-1.5 px-2 text-gray-400 font-medium">Entry</th>
+              <th className="text-right py-1.5 px-2 text-gray-400 font-medium">Mark</th>
+              <th className="text-right py-1.5 px-2 text-gray-400 font-medium">Target</th>
+              <th className="text-right py-1.5 px-2 text-gray-400 font-medium">Stop Loss</th>
+              <th className="text-right py-1.5 px-2 text-gray-400 font-medium">Liq. Price</th>
+              <th className="text-center py-1.5 px-2 text-gray-400 font-medium">Lev</th>
+              <th className="border-l border-gray-700 text-left py-1.5 px-2 text-gray-400 font-medium">Symbol</th>
+              <th className="text-right py-1.5 px-2 text-gray-400 font-medium">PnL ($)</th>
+              <th className="text-right py-1.5 px-2 text-gray-400 font-medium">USDT</th>
+              <th className="text-center py-1.5 px-2 text-gray-400 font-medium">Actions</th>
             </tr>
           </thead>
           <tbody>
             {sortedPositions.map((position, index) => (
               <Fragment key={`${position.symbol}-${index}`}>
-              <tr 
-                className="border-b border-gray-800 hover:bg-gray-800/50 transition-colors"
+              <tr
+                className="border-b border-gray-800 hover:bg-gray-800/50 transition-colors text-xs"
               >
-                <td className="py-2 px-3 text-right text-gray-300">
+                <td className="py-2.5 px-2 text-right text-gray-300 tabular-nums whitespace-nowrap">
                   {formatCurrency(position.entryPrice, 4).replace('$', '')}
                 </td>
-                <td className="py-2 px-3 text-right text-gray-300">
+                <td className="py-2.5 px-2 text-right text-gray-300 tabular-nums whitespace-nowrap">
                   {formatCurrency(position.markPrice, 4).replace('$', '')}
                 </td>
-                <td className="py-2 px-3 text-right">
+                <td className="py-2.5 px-2 text-right whitespace-nowrap leading-tight">
                   {position.takeProfitPrice ? (
-                    <div>
-                      <div className=" text-green-500 font-medium text-md ">
+                    <div className="inline-flex items-baseline gap-1.5">
+                      <span className="text-green-500 font-semibold">
                         {formatRiskValueRounded(position.takeProfitValue)}
-                      </div>
-                      <div className="text-gray-300 text-xs flex items-center justify-end">
-                        <span>{formatCurrency(position.takeProfitPrice, 4).replace('$', '')}</span>
-                      </div>
+                      </span>
+                      <span className="text-gray-400 text-[10px] tabular-nums">
+                        {formatCurrency(position.takeProfitPrice, 4).replace('$', '')}
+                      </span>
                     </div>
                   ) : (
-                    <span className="text-gray-500 text-sm">No Target</span>
+                    <span className="text-gray-500 text-[11px]">No Target</span>
                   )}
                 </td>
-                <td className="py-2 px-3 text-right">
+                <td className="py-2.5 px-2 text-right whitespace-nowrap leading-tight">
                   {position.stopLossPrice ? (
-                      <div>
-                        <div className={
-                          position.side === 'SHORT'
-                            ? (position.stopLossPrice > position.entryPrice
-                                ? "text-red-500 text-md font-medium"
-                                : "text-green-400 text-md font-medium")
-                            : (position.stopLossPrice > position.entryPrice
-                                ? "text-green-400 text-md font-medium"
-                                : "text-red-500 text-md font-medium")
-                        }>
-                          {formatRiskValueRounded(position.stopLossValue)}
-                        </div>
-                        <div className={ "text-gray-300 text-xs flex items-center justify-end"
-                        }>
-                          <span>{formatCurrency(position.stopLossPrice, 4).replace('$', '')}</span>
-                        </div>
-                        {position.trailing && (
-                          <div className="flex items-center justify-end mt-0.5">
-                            <span
-                              title={`Auto-trailing: ${position.trailing.mode === 'usdt' ? `${position.trailing.distance} USDT` : `${position.trailing.distance}%`} behind peak`}
-                              className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-[9px] font-semibold bg-blue-500/20 text-blue-300 border border-blue-500/40"
-                            >
-                              📈 {position.trailing.mode === 'usdt' ? `${position.trailing.distance}$` : `${position.trailing.distance}%`}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="flex flex-col items-end gap-0.5">
-                        <span className="text-gray-500 text-sm">No SL</span>
-                        {position.trailing && (
-                          <span
-                            title={`Auto-trailing: ${position.trailing.mode === 'usdt' ? `${position.trailing.distance} USDT` : `${position.trailing.distance}%`} behind peak (waiting to arm)`}
-                            className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-[9px] font-semibold bg-blue-500/20 text-blue-300 border border-blue-500/40"
-                          >
-                            📈 {position.trailing.mode === 'usdt' ? `${position.trailing.distance}$` : `${position.trailing.distance}%`}
-                          </span>
-                        )}
-                      </div>
-                    )}
+                    <div className="inline-flex items-center gap-1">
+                      <span className={
+                        position.side === 'SHORT'
+                          ? (position.stopLossPrice > position.entryPrice
+                              ? 'text-red-500 font-semibold'
+                              : 'text-green-400 font-semibold')
+                          : (position.stopLossPrice > position.entryPrice
+                              ? 'text-green-400 font-semibold'
+                              : 'text-red-500 font-semibold')
+                      }>
+                        {formatRiskValueRounded(position.stopLossValue)}
+                      </span>
+                      <span className="text-gray-400 text-[10px] tabular-nums">
+                        {formatCurrency(position.stopLossPrice, 4).replace('$', '')}
+                      </span>
+                      {position.trailing && (
+                        <span
+                          title={`Auto-trailing: ${position.trailing.mode === 'usdt' ? `${position.trailing.distance} USDT` : `${position.trailing.distance}%`} behind peak`}
+                          className="inline-flex items-center px-1 rounded text-[9px] font-semibold bg-blue-500/20 text-blue-300 border border-blue-500/40"
+                        >
+                          📈 {position.trailing.mode === 'usdt' ? `${position.trailing.distance}$` : `${position.trailing.distance}%`}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="inline-flex items-center gap-1">
+                      <span className="text-gray-500 text-[11px]">No SL</span>
+                      {position.trailing && (
+                        <span
+                          title={`Auto-trailing: ${position.trailing.mode === 'usdt' ? `${position.trailing.distance} USDT` : `${position.trailing.distance}%`} behind peak (waiting to arm)`}
+                          className="inline-flex items-center px-1 rounded text-[9px] font-semibold bg-blue-500/20 text-blue-300 border border-blue-500/40"
+                        >
+                          📈 {position.trailing.mode === 'usdt' ? `${position.trailing.distance}$` : `${position.trailing.distance}%`}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </td>
-                <td className="py-2 px-3 text-right text-blue-400">
+                <td className="py-2.5 px-2 text-right text-blue-400 tabular-nums whitespace-nowrap">
                   {formatCurrency(position.liquidationPrice, 4).replace('$', '')}
                 </td>
-                <td className="py-2 px-3 text-center">
-                  <span className={`px-2 py-1 rounded text-xs font-semibold ${
+                <td className="py-2.5 px-2 text-center whitespace-nowrap">
+                  <span className={`px-1.5 py-0.5 rounded text-[11px] font-semibold ${
                     position.leverage >= 20 ? 'bg-red-500/20 text-red-400' :
                     position.leverage >= 10 ? 'bg-yellow-500/20 text-yellow-400' :
                     'bg-blue-500/20 text-blue-400'
@@ -859,31 +856,27 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
                     {position.leverage}x
                   </span>
                 </td>
-                <td className="border-l border-gray-700 py-2 px-3 text-shadow-lg/30">
-                  <div className="flex items-center gap-2 ">
-                    <div className={`w-2 h-2 rounded-full ${position.side === 'LONG' ? 'bg-green-500' : 'bg-red-500'}`} />
+                <td className="border-l border-gray-700 py-2.5 px-2 whitespace-nowrap">
+                  <div className="flex items-center gap-1.5">
+                    <div className={`w-2 h-2 rounded-full flex-shrink-0 ${position.side === 'LONG' ? 'bg-green-500' : 'bg-red-500'}`} />
                     {onSelectSymbol ? (
                       <button
                         type="button"
                         onClick={() => onSelectSymbol(position.symbol)}
-                        className="font-medium text-yellow-400 hover:text-[#F0B90B] hover:underline text-lg cursor-pointer transition-colors"
+                        className="font-bold text-yellow-400 hover:text-[#F0B90B] hover:underline text-base xl:text-lg cursor-pointer transition-colors"
                         title={`Load ${position.symbol} chart`}
                       >
                         {position.symbol.replace(/USDT$/, '')}
                       </button>
                     ) : (
-                      <span className="font-medium text-yellow-400 text-lg">{position.symbol.replace(/USDT$/, '')}</span>
+                      <span className="font-bold text-yellow-400 text-base xl:text-lg">{position.symbol.replace(/USDT$/, '')}</span>
                     )}
                   </div>
                 </td>
-                <td className={`text-lg border-l border-gray-700 py-2 px-3 text-right font-bold font-medium font-mono text-shadow-2xs text-shadow-gray-600 ${getChangeColor(position.unrealizedProfit)}`}> 
-                  <div>{Number(position.unrealizedProfit) >= 0 ? '+' : '-'}${Math.abs(Number(position.unrealizedProfit)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
-                  <div className="text-sm opacity-70">₹{Math.round(Math.abs(Number(position.unrealizedProfit) * 100)).toLocaleString('en-IN')}</div>
-                  <div className="text-sm opacity-40">
-                    {Number(position.roe).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%
-                  </div>
+                <td className={`text-base xl:text-lg border-l border-gray-700 py-2.5 px-2 text-right font-extrabold font-mono tabular-nums whitespace-nowrap ${getChangeColor(position.unrealizedProfit)}`}>
+                  {Number(position.unrealizedProfit) >= 0 ? '+' : '-'}${Math.abs(Number(position.unrealizedProfit)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </td>
-                <td className="border-l border-gray-700 py-2 px-3 text-right text-orange-200 ">
+                <td className="border-l border-gray-700 py-2.5 px-2 text-right text-orange-200 tabular-nums whitespace-nowrap">
                   {(() => {
                     const value = Math.round(Math.abs(position.positionAmt * position.entryPrice));
                     if (value >= 1000) {
@@ -892,39 +885,37 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
                     return value;
                   })()}
                 </td>
-                <td className="py-2 px-2 text-center">
-                  <div className="flex flex-col items-center gap-1">
+                <td className="py-2.5 px-2 text-center whitespace-nowrap">
+                  <div className="flex flex-row items-center justify-center gap-1.5">
+                    <button
+                      onClick={() => partialCloseSymbol === position.symbol ? cancelPartialClose() : openPartialClose(position.symbol)}
+                      disabled={closing === position.symbol}
+                      className="px-2 py-1 text-[10px] rounded border border-blue-600 text-blue-300 bg-blue-900/30 hover:bg-blue-800/50 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      {partialCloseSymbol === position.symbol ? 'Cancel' : 'Partial'}
+                    </button>
+                    <button
+                      onClick={() => editRiskSymbol === position.symbol ? cancelEditRisk() : openEditRisk(position)}
+                      disabled={closing === position.symbol}
+                      className="px-2 py-1 text-[10px] rounded border border-orange-600 text-orange-300 bg-orange-900/30 hover:bg-orange-800/50 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      {editRiskSymbol === position.symbol ? 'Cancel' : 'SL/TP'}
+                    </button>
                     <button
                       onClick={() => handleForceClose(position)}
                       disabled={closing === position.symbol}
-                      className="p-0.4 bg-gray-200 hover:bg-gray-300 disabled:bg-gray-400 text-blue-800 rounded transition-colors border border-gray-400"
+                      className="px-2 py-1 text-[10px] font-semibold bg-red-600/80 hover:bg-red-500 disabled:bg-gray-600 text-white rounded border border-red-500/60 transition-colors inline-flex items-center gap-0.5 cursor-pointer"
                       title="Force Close"
-                  >
-                    {closing === position.symbol ? (
-                      <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                      </svg>
-                    ) : (
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                      </svg>
-                    )}
-                  </button>
-                  <button
-                    onClick={() => partialCloseSymbol === position.symbol ? cancelPartialClose() : openPartialClose(position.symbol)}
-                    disabled={closing === position.symbol}
-                    className="px-1.5 py-0.5 text-[10px] rounded border border-blue-600 text-blue-300 bg-blue-900/30 hover:bg-blue-800/50 transition-colors whitespace-nowrap"
-                  >
-                    {partialCloseSymbol === position.symbol ? 'Cancel' : 'Partial'}
-                  </button>
-                  <button
-                    onClick={() => editRiskSymbol === position.symbol ? cancelEditRisk() : openEditRisk(position)}
-                    disabled={closing === position.symbol}
-                    className="px-1.5 py-0.5 text-[10px] rounded border border-orange-600 text-orange-300 bg-orange-900/30 hover:bg-orange-800/50 transition-colors whitespace-nowrap"
-                  >
-                    {editRiskSymbol === position.symbol ? 'Cancel' : 'SL/TP'}
-                  </button>
+                    >
+                      {closing === position.symbol ? (
+                        <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                        </svg>
+                      ) : (
+                        'Close'
+                      )}
+                    </button>
                   </div>
                 </td>
               </tr>
@@ -1093,7 +1084,7 @@ export default function FuturesPositions({ positions, onRefresh, pendingOrders =
       </div>
       {/* Open Entry Orders - Desktop Table View */}
       {pendingOrders && pendingOrders.length > 0 && pendingOrders.filter(order => order.type?.toUpperCase() === 'LIMIT').length > 0 && (
-        <div className="hidden md:block overflow-x-auto mt-2">
+        <div className="hidden lg:block overflow-x-auto mt-2">
           <table className="w-full">
             <thead>
               <tr className="border-b border-blue-700">
