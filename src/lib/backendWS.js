@@ -1,8 +1,10 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useDispatch } from 'react-redux';
 import { setFuturesLive } from '@/store/slices/futuresSlice';
+
+const FuturesStreamContext = createContext(null);
 
 /**
  * Live Futures Portfolio Hook
@@ -18,8 +20,10 @@ import { setFuturesLive } from '@/store/slices/futuresSlice';
  * fetch is heavier).
  */
 
-const REST_REFRESH_MS = 15_000;      // 15s — safety fallback poll for positions + SL/TP
-const BALANCE_REFRESH_MS = 60_000;   // 60s — balance/orders/dailyPnl safety poll
+const REST_REFRESH_MS = 30_000;       // 30s — safety fallback poll (matches server cache TTL)
+const BALANCE_REFRESH_MS = 60_000;    // 60s — balance/orders safety poll
+const DAILY_PNL_REFRESH_MS = 120_000; // 120s — daily realized PnL poll (matches server cache TTL)
+const FOCUS_SYNC_COOLDOWN_MS = 15_000; // throttle fresh=1 on tab focus/reconnect
 
 const WS_URL = process.env.NEXT_PUBLIC_BINANCE_TESTNET === 'true'
   ? 'wss://stream.binancefuture.com'
@@ -32,12 +36,13 @@ function calcPnl(side, positionAmt, entryPrice, markPrice) {
     : (entryPrice - markPrice) * positionAmt;
 }
 
-export function useBackendFuturesStream() {
+function useFuturesStreamInternal() {
   const dispatch = useDispatch();
   const [account, setAccount] = useState(null);
   const [positions, setPositions] = useState([]);
   const [openOrders, setOpenOrders] = useState([]);
   const [wsConnected, setWsConnected] = useState(false);
+  const [apiWeight, setApiWeight] = useState(null);
   const [error, setError] = useState(null);
   const [loaded, setLoaded] = useState(false);
   const [dailyPnl, setDailyPnl] = useState(null); // { realizedPnl, ... }
@@ -45,28 +50,34 @@ export function useBackendFuturesStream() {
   const positionsRef = useRef(positions);
   positionsRef.current = positions;
 
-  const wsRef = useRef(null); // holds the price EventSource (SSE)
+  const wsRef = useRef(null); // holds the price WebSocket
   const symbolsRef = useRef('');
+  const lastFreshSyncRef = useRef(0);
 
   // ─── REST: fetch account + positions + orders ─────────────────────────────
   const fetchAccount = useCallback(async (fresh = false) => {
     try {
+      if (fresh) {
+        const now = Date.now();
+        if (now - lastFreshSyncRef.current < FOCUS_SYNC_COOLDOWN_MS) {
+          fresh = false; // fall back to cached snapshot to protect API weight
+        } else {
+          lastFreshSyncRef.current = now;
+        }
+      }
       const res = await fetch(`/api/futures?type=positions${fresh ? '&fresh=1' : ''}`, { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       if (!json.success) throw new Error(json.error || 'API error');
 
       const d = json.data;
+      if (json.apiWeight !== undefined && json.apiWeight !== null) {
+        setApiWeight(json.apiWeight);
+      }
       setAccount(d.account || null);
       setOpenOrders(d.openOrders || []);
       setError(null);
       setLoaded(true);
-
-      // Today's realized PnL for the circuit-breaker badge (best-effort).
-      fetch('/api/futures?type=dailyPnl', { cache: 'no-store' })
-        .then((r) => r.json())
-        .then((j) => { if (j.success && j.data) setDailyPnl(j.data); })
-        .catch(() => { /* ignore */ });
 
       // Update positions (clear immediately if none open)
       if (Array.isArray(d.positions)) {
@@ -87,19 +98,19 @@ export function useBackendFuturesStream() {
   }, []);
 
   // ─── Light REST poll: wallet balance + open orders only ───────────────────
-  // Keeps live balance, total portfolio value and the pending-orders list fresh
-  // without re-fetching positions/SL-TP (which stay on the slow 5-min cycle).
+  // Keeps live balance, total portfolio value and the pending-orders list fresh.
   const fetchBalanceAndOrders = useCallback(async () => {
     try {
-      const [accRes, ordRes, pnlRes] = await Promise.all([
+      const [accRes, ordRes] = await Promise.all([
         fetch('/api/futures?type=account', { cache: 'no-store' }),
         fetch('/api/futures?type=orders', { cache: 'no-store' }),
-        fetch('/api/futures?type=dailyPnl', { cache: 'no-store' }),
       ]);
       const accJson = await accRes.json();
       const ordJson = await ordRes.json();
-      const pnlJson = await pnlRes.json();
 
+      if (accJson.apiWeight !== undefined && accJson.apiWeight !== null) {
+        setApiWeight(accJson.apiWeight);
+      }
       if (accJson.success && accJson.data) {
         // Merge only the balance fields; keep everything else the snapshot set.
         setAccount(prev => ({ ...(prev || {}), ...accJson.data }));
@@ -107,28 +118,37 @@ export function useBackendFuturesStream() {
       if (ordJson.success && Array.isArray(ordJson.data)) {
         setOpenOrders(ordJson.data);
       }
-      // Today's realized PnL — drives the target / loss-limit bars.
-      if (pnlJson.success && pnlJson.data) {
-        setDailyPnl(pnlJson.data);
-      }
       setError(null);
     } catch (err) {
       console.error('[REST balance] Fetch error:', err.message);
     }
   }, []);
 
-  // ─── Full snapshot on load, on tab focus/return, and every 15s fallback ──
+  // ─── Daily realized PnL poll (120s — matches server cache TTL) ────────────
+  useEffect(() => {
+    let active = true;
+    const loadDailyPnl = () => {
+      fetch('/api/futures?type=dailyPnl', { cache: 'no-store' })
+        .then((r) => r.json())
+        .then((j) => { if (active && j.success && j.data) setDailyPnl(j.data); })
+        .catch(() => { /* ignore */ });
+    };
+    loadDailyPnl();
+    const id = setInterval(loadDailyPnl, DAILY_PNL_REFRESH_MS);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
+  }, []);
+
+  // ─── Full snapshot on load, on tab focus/return, and every 30s fallback ──
   useEffect(() => {
     fetchAccount(); // immediate first fetch on browser load
     const id = setInterval(() => fetchAccount(false), REST_REFRESH_MS);
 
-    let lastFocusSync = 0;
     const syncOnReturn = () => {
       if (document.visibilityState && document.visibilityState !== 'visible') return;
-      const now = Date.now();
-      if (now - lastFocusSync < 2000) return; // debounce rapid focus+visibility events
-      lastFocusSync = now;
-      fetchAccount(true);
+      fetchAccount(true); // internally throttled to 1 fresh call per 15s
     };
 
     window.addEventListener('focus', syncOnReturn);
@@ -171,18 +191,22 @@ export function useBackendFuturesStream() {
     };
   }, [account, positions]);
 
-  // Keep shared Redux store (header Margin Balance, goal tracker, etc.) in sync
-  // with live WebSocket & 2s mark-price updates.
+  // Keep shared Redux store (header Margin Balance, API weight, WS dot, etc.)
+  // in sync with live WebSocket & 1s mark-price updates.
   useEffect(() => {
     if (!liveAccount) return;
     dispatch(setFuturesLive({
       account: liveAccount,
       positions,
       openOrders,
+      wsConnected,
+      apiWeight,
+      dailyPnl,
+      error,
     }));
-  }, [dispatch, liveAccount, positions, openOrders]);
+  }, [dispatch, liveAccount, positions, openOrders, wsConnected, apiWeight, dailyPnl, error]);
 
-  // ─── Live prices via 2s REST API poll for opened positions only ──────────
+  // ─── Live mark prices via Binance public WebSocket (0 API weight!) ────────
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (positions.length === 0) {
@@ -191,26 +215,52 @@ export function useBackendFuturesStream() {
       return;
     }
 
-    const symbols = [...new Set(positions.map(p => p.symbol.toUpperCase()))].sort();
-    symbolsRef.current = symbols.join(',');
-    const url = `/api/prices?symbols=${encodeURIComponent(symbols.join(','))}&mode=mark`;
-    let cancelled = false;
+    const wantedSet = new Set(positions.map(p => p.symbol.toUpperCase()));
+    symbolsRef.current = [...wantedSet].sort().join(',');
+    let stopped = false;
+    let ws = null;
+    let reconnectTimer = null;
 
-    const pollPrices = async () => {
+    const connect = () => {
+      if (stopped) return;
       try {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = await res.json();
-        if (cancelled || !json?.success || !json?.data) return;
+        ws = new WebSocket(`${WS_URL}/ws/!markPrice@arr@1s`);
+        wsRef.current = ws;
+      } catch {
+        setWsConnected(false);
+        reconnectTimer = setTimeout(connect, 3000);
+        return;
+      }
 
-        setWsConnected(true);
-        const priceMap = json.data;
+      ws.onopen = () => {
+        if (!stopped) setWsConnected(true);
+      };
+
+      ws.onmessage = (event) => {
+        if (stopped) return;
+        let list;
+        try {
+          list = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (!Array.isArray(list) || list.length === 0) return;
+
+        const priceMap = {};
+        for (let i = 0; i < list.length; i += 1) {
+          const item = list[i];
+          if (item?.s && wantedSet.has(item.s)) {
+            const mp = parseFloat(item.p);
+            if (Number.isFinite(mp) && mp > 0) priceMap[item.s] = mp;
+          }
+        }
+        if (Object.keys(priceMap).length === 0) return;
+
         setPositions(prev => {
           let changed = false;
           const next = prev.map(p => {
-            const price = Number(priceMap[p.symbol]?.price);
-            if (!Number.isFinite(price) || price <= 0) return p;
-            if (Math.abs((p.markPrice || 0) - price) < 1e-9) return p;
+            const price = priceMap[p.symbol];
+            if (!price || Math.abs((p.markPrice || 0) - price) < 1e-9) return p;
             changed = true;
             return {
               ...p,
@@ -220,17 +270,26 @@ export function useBackendFuturesStream() {
           });
           return changed ? next : prev;
         });
-      } catch {
-        if (!cancelled) setWsConnected(false);
-      }
+      };
+
+      ws.onerror = () => { /* onclose handles reconnect */ };
+
+      ws.onclose = () => {
+        if (stopped) return;
+        setWsConnected(false);
+        reconnectTimer = setTimeout(connect, 3000);
+      };
     };
 
-    pollPrices();
-    const id = setInterval(pollPrices, 2000);
+    connect();
 
     return () => {
-      cancelled = true;
-      clearInterval(id);
+      stopped = true;
+      clearTimeout(reconnectTimer);
+      if (ws) {
+        try { ws.close(1000); } catch { /* noop */ }
+      }
+      if (wsRef.current === ws) wsRef.current = null;
     };
   }, [positions.map(p => p.symbol).sort().join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -394,9 +453,34 @@ export function useBackendFuturesStream() {
     positions,
     openOrders,
     wsConnected,
+    apiWeight,
     error,
     loaded,
     dailyPnl,
     refetch: () => fetchAccount(true),
   };
+}
+
+/**
+ * Mount ONCE inside the shared dashboard layout so every page shares a single
+ * WebSocket connection (User Data Stream + !markPrice@arr@1s).
+ */
+export function FuturesStreamProvider({ children }) {
+  const value = useFuturesStreamInternal();
+  return (
+    <FuturesStreamContext.Provider value={value}>
+      {children}
+    </FuturesStreamContext.Provider>
+  );
+}
+
+/**
+ * Consumes the shared dashboard FuturesStreamProvider.
+ */
+export function useBackendFuturesStream() {
+  const ctx = useContext(FuturesStreamContext);
+  if (!ctx) {
+    throw new Error('useBackendFuturesStream must be used inside <FuturesStreamProvider>');
+  }
+  return ctx;
 }

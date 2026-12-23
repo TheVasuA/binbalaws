@@ -1,9 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useDispatch } from 'react-redux';
-import { setFuturesLive } from '@/store/slices/futuresSlice';
 import { useFetch, formatCurrency } from '@/lib/utils';
+import { useBackendFuturesStream } from '@/lib/backendWS';
 import { TRADIFI_NAMES, TRADIFI_COMMODITY_NAMES } from '@/lib/tradfi';
 import { useNotify } from '@/lib/notify';
 import { usePortfolioSettings } from '@/lib/settings';
@@ -27,8 +26,6 @@ const TP_NOTIONAL_PRESETS = [2, 5, 10, 20];
 const SL_NOTIONAL_PRESETS = [5, 10, 15, 25];
 
 const REFRESH_INTERVAL_MS = 10 * 60 * 1000;
-const BALANCE_REFRESH_MS = 20 * 1000;
-const POSITIONS_REFRESH_MS = 3 * 1000;
 const PRICE_REFRESH_MS = 15 * 1000;
 
 // ─── TradingView Chart ────────────────────────────────────────────────────────
@@ -238,7 +235,6 @@ export default function NewOrderPage() {
   const [goalTarget, setGoalTarget] = useState(25000);
   const [runningTab, setRunningTab] = useState('positions'); // 'positions' | 'orders'
 
-  const dispatch = useDispatch();
   const { settings } = usePortfolioSettings();
   const { notify } = useNotify();
   const orderAlertTimer = useRef(null);
@@ -331,30 +327,24 @@ export default function NewOrderPage() {
     refetch: refetchMarketOverview,
   } = useFetch('/api/futures?type=marketoverview', { refreshInterval: 60 * 1000 });
 
+  // Reuse the single shared WebSocket stream mounted in DashboardLayout
+  // (1s live mark prices + instant ACCOUNT_UPDATE, zero extra REST polling weight).
   const {
-    data: accountData,
-    loading: accountLoading,
-    refetch: refetchAccount,
-  } = useFetch('/api/futures?type=account', { refreshInterval: BALANCE_REFRESH_MS });
-
-  const {
-    data: positionsData,
+    account: accountData,
+    positions: streamPositions,
+    openOrders: streamOpenOrders,
+    loaded: streamLoaded,
     refetch: refetchPositions,
-  } = useFetch('/api/futures?type=positions&fresh=1', { refreshInterval: POSITIONS_REFRESH_MS });
+  } = useBackendFuturesStream();
 
-  useEffect(() => {
-    if (!positionsData) return;
-    dispatch(setFuturesLive({
-      account: positionsData.account,
-      positions: positionsData.positions,
-      openOrders: positionsData.openOrders,
-    }));
-  }, [dispatch, positionsData]);
-
-  const {
-    data: openOrdersData,
-    refetch: refetchOpenOrders,
-  } = useFetch('/api/futures?type=orders', { refreshInterval: BALANCE_REFRESH_MS });
+  const positionsData = useMemo(
+    () => ({ account: accountData, positions: streamPositions, openOrders: streamOpenOrders }),
+    [accountData, streamPositions, streamOpenOrders],
+  );
+  const accountLoading = !streamLoaded;
+  const refetchAccount = refetchPositions;
+  const openOrdersData = streamOpenOrders;
+  const refetchOpenOrders = refetchPositions;
 
   const {
     data: priceData,

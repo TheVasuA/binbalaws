@@ -3,12 +3,12 @@ import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 export const fetchFuturesSnapshot = createAsyncThunk(
   'futures/fetchSnapshot',
   async () => {
-    const res = await fetch('/api/futures?type=positions');
+    const res = await fetch('/api/futures?type=positions', { cache: 'no-store' });
     const json = await res.json();
     if (!res.ok || !json.success) {
       throw new Error(json.error || `HTTP ${res.status}`);
     }
-    return json.data || {};
+    return { ...(json.data || {}), apiWeight: json.apiWeight ?? null };
   },
   {
     condition: (force = false, { getState }) => {
@@ -27,6 +27,10 @@ const futuresSlice = createSlice({
     account: null,
     positions: [],
     openOrders: [],
+    wsConnected: false,
+    apiWeight: null,
+    dailyPnl: null,
+    error: null,
     loaded: false,
     loading: false,
     lastFetched: 0,
@@ -36,6 +40,12 @@ const futuresSlice = createSlice({
       if (action.payload.account !== undefined) state.account = action.payload.account;
       if (action.payload.positions !== undefined) state.positions = action.payload.positions;
       if (action.payload.openOrders !== undefined) state.openOrders = action.payload.openOrders;
+      if (action.payload.wsConnected !== undefined) state.wsConnected = action.payload.wsConnected;
+      if (action.payload.apiWeight !== undefined && action.payload.apiWeight !== null) {
+        state.apiWeight = action.payload.apiWeight;
+      }
+      if (action.payload.dailyPnl !== undefined) state.dailyPnl = action.payload.dailyPnl;
+      if (action.payload.error !== undefined) state.error = action.payload.error;
       state.loaded = true;
       state.lastFetched = Date.now();
     },
@@ -49,12 +59,17 @@ const futuresSlice = createSlice({
         state.account = action.payload.account || null;
         state.positions = action.payload.positions || [];
         state.openOrders = action.payload.openOrders || [];
+        if (action.payload.apiWeight !== undefined && action.payload.apiWeight !== null) {
+          state.apiWeight = action.payload.apiWeight;
+        }
+        state.error = null;
         state.loaded = true;
         state.loading = false;
         state.lastFetched = Date.now();
       })
-      .addCase(fetchFuturesSnapshot.rejected, (state) => {
+      .addCase(fetchFuturesSnapshot.rejected, (state, action) => {
         state.loading = false;
+        state.error = action.error?.message || null;
       });
   },
 });

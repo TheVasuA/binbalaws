@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { useSelector } from 'react-redux';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import ForceCloseAllButton from '@/components/ForceCloseAllButton';
@@ -67,15 +68,20 @@ function formatBanDuration(ms) {
 export default function AppShell({ children, progressData }) {
   const pathname = usePathname();
   const { settings } = usePortfolioSettings();
+  const wsConnected = useSelector((s) => s.futures.wsConnected);
+  const apiWeight = useSelector((s) => s.futures.apiWeight);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [banInfo, setBanInfo] = useState({ banUntil: 0, remainingMs: 0, fetchedAt: 0 });
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    try {
-      setCollapsed(localStorage.getItem('sidebar_collapsed') === '1');
-    } catch { /* ignore */ }
+    const id = requestAnimationFrame(() => {
+      try {
+        setCollapsed(localStorage.getItem('sidebar_collapsed') === '1');
+      } catch { /* ignore */ }
+    });
+    return () => cancelAnimationFrame(id);
   }, []);
 
   useEffect(() => {
@@ -293,10 +299,41 @@ export default function AppShell({ children, progressData }) {
               </Link>
             )}
 
+            {apiWeight !== null && (
+              <span
+                title="Binance Futures 1-minute API weight usage (limit: 2,400)"
+                className={`hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums border whitespace-nowrap ${
+                  apiWeight >= 1800
+                    ? 'bg-red-500/15 text-red-300 border-red-500/40'
+                    : apiWeight >= 1000
+                      ? 'bg-yellow-500/15 text-yellow-300 border-yellow-500/40'
+                      : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                }`}
+              >
+                <span>W:</span>
+                <span>{apiWeight}/2400</span>
+              </span>
+            )}
+
             <div
               className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-yellow-500/10 border border-yellow-500/40 whitespace-nowrap"
-              title="Live Futures Margin Balance"
+              title={
+                banRemainingMs > 0
+                  ? 'IP banned — showing cached balance'
+                  : wsConnected
+                    ? 'Live WebSocket connected (1s updates)'
+                    : 'Polling / cached balance'
+              }
             >
+              <span
+                className={`w-2 h-2 rounded-full flex-shrink-0 ${
+                  banRemainingMs > 0
+                    ? 'bg-red-400 animate-pulse'
+                    : wsConnected
+                      ? 'bg-emerald-400 animate-pulse'
+                      : 'bg-amber-400'
+                }`}
+              />
               <span className="hidden sm:inline text-xs text-yellow-200/80 font-medium">Margin:</span>
               <span className="text-base sm:text-lg font-extrabold text-yellow-400 tabular-nums leading-none">
                 {marginBalance === null ? '…' : formatCurrency(Math.round(marginBalance), 0)}

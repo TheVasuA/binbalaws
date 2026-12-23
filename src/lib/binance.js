@@ -38,7 +38,7 @@ function createSignature(queryString, secret) {
 // Cache for server time offset to avoid rate limiting
 let serverTimeOffset = null;
 let lastTimeSync = 0;
-const TIME_SYNC_INTERVAL = 30_000; // Re-sync every 30 seconds (was 5 min — too long for clock drift)
+const TIME_SYNC_INTERVAL = 10 * 60_000; // Re-sync every 10 minutes (saves API weight)
 
 // Get server time from Binance to avoid timestamp issues (with caching)
 async function getServerTime() {
@@ -1324,6 +1324,41 @@ export async function getFuturesPositions() {
     console.error('Error fetching futures positions:', error.message);
     throw error;
   }
+}
+
+// Lightweight positions fetch (weight 5 only — skips /fapi/v1/openAlgoOrders weight 40).
+// Use for fast balance/position-size checks; full snapshot keeps SL/TP in sync.
+export async function getFuturesPositionsLite() {
+  const positions = await futuresAuthenticatedRequest('/fapi/v2/positionRisk');
+  return (positions || [])
+    .filter(p => parseFloat(p.positionAmt) !== 0)
+    .map(p => {
+      const positionAmt = parseFloat(p.positionAmt);
+      const absAmt = Math.abs(positionAmt);
+      const entryPrice = parseFloat(p.entryPrice);
+      const markPrice = parseFloat(p.markPrice);
+      const unrealizedProfit = parseFloat(p.unRealizedProfit);
+      const leverage = parseInt(p.leverage);
+      const isolatedMargin = parseFloat(p.isolatedMargin);
+      const notionalValue = Math.abs(parseFloat(p.notional));
+      return {
+        symbol: p.symbol,
+        side: positionAmt > 0 ? 'LONG' : 'SHORT',
+        positionSide: p.positionSide,
+        positionAmt: absAmt,
+        entryPrice,
+        markPrice,
+        unrealizedProfit,
+        liquidationPrice: parseFloat(p.liquidationPrice),
+        leverage,
+        marginType: p.marginType,
+        isolatedMargin,
+        notionalValue,
+        roe: (isolatedMargin || (leverage > 0 ? notionalValue / leverage : 0))
+          ? (unrealizedProfit / (isolatedMargin || (notionalValue / leverage))) * 100
+          : 0,
+      };
+    });
 }
 
 // Get futures open orders

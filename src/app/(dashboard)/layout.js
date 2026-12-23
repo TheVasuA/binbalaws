@@ -6,6 +6,7 @@ import AppShell from '@/components/AppShell';
 import SiteAuthGate from '@/components/SiteAuthGate';
 import StoreProvider from '@/components/StoreProvider';
 import { NotificationProvider } from '@/lib/notify';
+import { FuturesStreamProvider } from '@/lib/backendWS';
 import { useWallpaper } from '@/lib/theme';
 import { generateCompoundMilestones } from '@/lib/compound';
 
@@ -64,10 +65,12 @@ function DashboardShell({ children }) {
 
   return (
     <NotificationProvider>
-      <div className="wallpaper-layer" aria-hidden="true" />
-      <AppShell progressData={progressData}>
-        {children}
-      </AppShell>
+      <FuturesStreamProvider>
+        <div className="wallpaper-layer" aria-hidden="true" />
+        <AppShell progressData={progressData}>
+          {children}
+        </AppShell>
+      </FuturesStreamProvider>
     </NotificationProvider>
   );
 }

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { 
   getFuturesAccount, 
   getFuturesPositions,
+  getFuturesPositionsLite,
   getFuturesOpenOrders,
   getFuturesSymbols,
   getCryptoMarketCaps,
@@ -39,12 +40,7 @@ import {
   removeTrailingStop,
   listTrailingStops,
 } from '@/lib/trailing-stop-db';
-import { Redis } from '@upstash/redis';
-
-const redis = new Redis({
-  url: process.env.UPSTASH_REDIS_REST_URL,
-  token: process.env.UPSTASH_REDIS_REST_TOKEN,
-});
+import { redis, getBanUntilMs, recordBanIfRateLimited, readStale } from '@/lib/binance-ban';
 
 // Read circuit-breaker settings: daily-loss limit % (default 10) and whether
 // new orders are allowed even after the limit is breached (override, default no).
@@ -71,63 +67,6 @@ async function getBreakerSettings() {
 // In-process de-duplication: if several requests arrive on the same server at
 // once and the cache is cold, only one Binance fetch runs; the rest await it.
 const inflight = new Map();
-const BAN_KEY = 'binance:ban_until';
-const DEFAULT_COOLDOWN_MS = 60_000;
-let _banUntilMs = 0;
-
-async function getBanUntilMs() {
-  const now = Date.now();
-  if (_banUntilMs > now) return _banUntilMs;
-  try {
-    const raw = await redis.get(BAN_KEY);
-    const parsed = Number(raw);
-    if (Number.isFinite(parsed) && parsed > now) {
-      _banUntilMs = parsed;
-      return parsed;
-    }
-  } catch { /* ignore redis errors */ }
-  return 0;
-}
-
-async function recordBanIfRateLimited(err) {
-  const status = err?.response?.status;
-  const msg = String(err?.message || '');
-  const isRateLimit =
-    status === 418 ||
-    status === 429 ||
-    /-1003|Way too many requests|banned until|status code (418|429)/i.test(msg);
-
-  if (!isRateLimit) return 0;
-
-  let untilMs = Date.now() + DEFAULT_COOLDOWN_MS;
-  const match = msg.match(/banned until (\d{10,13})/i);
-  if (match) {
-    const rawTs = Number(match[1]);
-    if (Number.isFinite(rawTs) && rawTs > 0) {
-      untilMs = match[1].length <= 10 ? rawTs * 1000 : rawTs;
-    }
-  }
-
-  if (untilMs > _banUntilMs) {
-    _banUntilMs = untilMs;
-  }
-
-  const ttlSec = Math.max(5, Math.min(24 * 60 * 60, Math.ceil((untilMs - Date.now()) / 1000) + 5));
-  try {
-    await redis.set(BAN_KEY, String(untilMs), { ex: ttlSec });
-  } catch { /* ignore */ }
-
-  console.warn(`[Binance Circuit Breaker] Pausing REST calls until ${new Date(untilMs).toISOString()}`);
-  return untilMs;
-}
-
-async function readStale(staleKey) {
-  try {
-    const stale = await redis.get(staleKey);
-    if (stale !== null && stale !== undefined) return stale;
-  } catch { /* ignore */ }
-  return null;
-}
 
 async function cachedFetch(key, ttlSeconds, fetcher) {
   const cacheKey = `cache:${key}`;
@@ -275,33 +214,46 @@ export async function GET(request) {
       const minVol = parseInt(searchParams.get('minVol') || '20000000', 10);
       data = await cachedFetch(`topgainers:${limit}:${minVol}`, 60, () => getFuturesTopGainers({ limit, minQuoteVolume: minVol }));
     } else if (type === 'account') {
-      data = await cachedFetch('account', 20, () => getFuturesAccount());
+      data = await cachedFetch('account', 30, () => getFuturesAccount());
+    } else if (type === 'positionsLite') {
+      // Ultra-light check: account (5) + positionRisk (5) = 10 weight total (vs 90 for full snapshot).
+      data = await cachedFetch('positionsLite', 15, async () => {
+        const [account, positions] = await Promise.all([
+          getFuturesAccount(),
+          getFuturesPositionsLite(),
+        ]);
+        return { account, positions };
+      });
     } else if (type === 'dailyPnl') {
-      data = await cachedFetch('dailyPnl', 30, () => getTodayRealizedPnl());
+      data = await cachedFetch('dailyPnl', 120, () => getTodayRealizedPnl());
     } else if (type === 'orders') {
       const symbol = searchParams.get('symbol');
-      data = await cachedFetch(`orders:${symbol || 'all'}`, 20, () => getFuturesOpenOrders(symbol));
+      data = await cachedFetch(`orders:${symbol || 'all'}`, 30, () => getFuturesOpenOrders(symbol));
     } else if (type === 'storedOrders') {
       const symbol = searchParams.get('symbol');
       const limit = searchParams.get('limit') || '100';
       data = await listStoredOrders({ symbol, limit });
     } else {
-      // Full positions snapshot — cache 20s for background polls, or bypass
+      // Full positions snapshot — cache 30s for background polls, or bypass
       // when fresh=1 is requested right after an order/close (unless banned).
       const fresh = searchParams.get('fresh') === '1';
       if (fresh) {
         const banUntil = await getBanUntilMs();
         if (banUntil > Date.now()) {
-          data = await cachedFetch('snapshot', 20, () => loadFuturesSnapshot());
+          data = await cachedFetch('snapshot', 30, () => loadFuturesSnapshot());
         } else {
           try {
             data = await loadFuturesSnapshot();
             try {
-              await redis.set('cache:snapshot', data, { ex: 20 });
+              await redis.set('cache:snapshot', data, { ex: 30 });
               await redis.set('stale:snapshot', data, { ex: 24 * 60 * 60 });
               if (data?.account) {
-                await redis.set('cache:account', data.account, { ex: 20 });
+                await redis.set('cache:account', data.account, { ex: 30 });
                 await redis.set('stale:account', data.account, { ex: 24 * 60 * 60 });
+              }
+              if (Array.isArray(data?.openOrders)) {
+                await redis.set('cache:orders:all', data.openOrders, { ex: 30 });
+                await redis.set('stale:orders:all', data.openOrders, { ex: 24 * 60 * 60 });
               }
             } catch { /* ignore */ }
           } catch (err) {
@@ -315,7 +267,7 @@ export async function GET(request) {
           }
         }
       } else {
-        data = await cachedFetch('snapshot', 20, () => loadFuturesSnapshot());
+        data = await cachedFetch('snapshot', 30, () => loadFuturesSnapshot());
       }
     }
 
