@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import axios from 'axios';
+import { getBanUntilMs, recordBanIfRateLimited } from '@/lib/binance-ban';
 
 const SPOT_BASE =
   process.env.BINANCE_TESTNET === 'true'
@@ -20,6 +21,14 @@ function getApiKey() {
 // GET /api/listenkey?type=futures|spot -> create a new listenKey
 export async function GET(request) {
   try {
+    const banUntil = await getBanUntilMs();
+    if (banUntil > Date.now()) {
+      return NextResponse.json(
+        { success: false, rateLimited: true, banUntil, error: 'Binance IP banned' },
+        { status: 429 },
+      );
+    }
+
     const { searchParams } = new URL(request.url);
     const type = searchParams.get('type') || 'futures';
     const apiKey = getApiKey();
@@ -37,6 +46,7 @@ export async function GET(request) {
 
     return NextResponse.json({ success: true, listenKey: response.data.listenKey });
   } catch (error) {
+    await recordBanIfRateLimited(error);
     console.error('ListenKey GET error:', error.response?.data || error.message);
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
@@ -45,6 +55,14 @@ export async function GET(request) {
 // PUT /api/listenkey?type=futures|spot&listenKey=xxx -> keepalive
 export async function PUT(request) {
   try {
+    const banUntil = await getBanUntilMs();
+    if (banUntil > Date.now()) {
+      return NextResponse.json(
+        { success: false, rateLimited: true, banUntil, error: 'Binance IP banned' },
+        { status: 429 },
+      );
+    }
+
     const { searchParams } = new URL(request.url);
     const type = searchParams.get('type') || 'futures';
     const listenKey = searchParams.get('listenKey');
@@ -69,6 +87,7 @@ export async function PUT(request) {
 
     return NextResponse.json({ success: true });
   } catch (error) {
+    await recordBanIfRateLimited(error);
     console.error('ListenKey PUT error:', error.response?.data || error.message);
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
@@ -77,6 +96,14 @@ export async function PUT(request) {
 // DELETE /api/listenkey?type=futures|spot&listenKey=xxx -> close listenKey
 export async function DELETE(request) {
   try {
+    const banUntil = await getBanUntilMs();
+    if (banUntil > Date.now()) {
+      return NextResponse.json(
+        { success: false, rateLimited: true, banUntil, error: 'Binance IP banned' },
+        { status: 429 },
+      );
+    }
+
     const { searchParams } = new URL(request.url);
     const type = searchParams.get('type') || 'futures';
     const listenKey = searchParams.get('listenKey');
@@ -101,6 +128,7 @@ export async function DELETE(request) {
 
     return NextResponse.json({ success: true });
   } catch (error) {
+    await recordBanIfRateLimited(error);
     console.error('ListenKey DELETE error:', error.response?.data || error.message);
     return NextResponse.json({ error: error.message }, { status: 500 });
   }

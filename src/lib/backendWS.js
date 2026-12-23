@@ -24,6 +24,7 @@ const REST_REFRESH_MS = 30_000;       // 30s — safety fallback poll (matches s
 const BALANCE_REFRESH_MS = 60_000;    // 60s — balance/orders safety poll
 const DAILY_PNL_REFRESH_MS = 120_000; // 120s — daily realized PnL poll (matches server cache TTL)
 const FOCUS_SYNC_COOLDOWN_MS = 15_000; // throttle fresh=1 on tab focus/reconnect
+const SNAPSHOT_STORAGE_KEY = 'bindash_last_futures_snapshot';
 
 const WS_URL = process.env.NEXT_PUBLIC_BINANCE_TESTNET === 'true'
   ? 'wss://stream.binancefuture.com'
@@ -80,20 +81,54 @@ function useFuturesStreamInternal() {
       setLoaded(true);
 
       // Update positions (clear immediately if none open)
-      if (Array.isArray(d.positions)) {
-        setPositions(d.positions.map(p => ({
-          ...p,
-          positionAmt: Math.abs(parseFloat(p.positionAmt || 0)),
-          entryPrice: parseFloat(p.entryPrice || 0),
-          markPrice: parseFloat(p.markPrice || 0),
-          unrealizedProfit: parseFloat(p.unrealizedProfit || 0),
-          leverage: parseInt(p.leverage || 0),
-          side: p.side || (parseFloat(p.positionAmt) > 0 ? 'LONG' : 'SHORT'),
-        })));
+      const normalizedPositions = Array.isArray(d.positions)
+        ? d.positions.map(p => ({
+            ...p,
+            positionAmt: Math.abs(parseFloat(p.positionAmt || 0)),
+            entryPrice: parseFloat(p.entryPrice || 0),
+            markPrice: parseFloat(p.markPrice || 0),
+            unrealizedProfit: parseFloat(p.unrealizedProfit || 0),
+            leverage: parseInt(p.leverage || 0),
+            side: p.side || (parseFloat(p.positionAmt) > 0 ? 'LONG' : 'SHORT'),
+          }))
+        : null;
+      if (normalizedPositions) setPositions(normalizedPositions);
+
+      // Persist last good snapshot locally so during a server IP ban the browser
+      // can still connect directly to Binance's public markPrice WebSocket on the
+      // user's local internet IP and keep Margin Balance / PnL ticking live.
+      if (typeof window !== 'undefined' && d.account) {
+        try {
+          localStorage.setItem(SNAPSHOT_STORAGE_KEY, JSON.stringify({
+            account: d.account,
+            positions: normalizedPositions || [],
+            openOrders: d.openOrders || [],
+            savedAt: Date.now(),
+          }));
+        } catch { /* ignore storage errors */ }
       }
     } catch (err) {
       console.error('[REST] Fetch error:', err.message);
       setError(err.message);
+      // Fallback to last saved browser snapshot so local public WS can still run.
+      if (typeof window !== 'undefined') {
+        try {
+          const raw = localStorage.getItem(SNAPSHOT_STORAGE_KEY);
+          if (raw) {
+            const cached = JSON.parse(raw);
+            if (cached?.account) {
+              setAccount(prev => prev || cached.account);
+              if (Array.isArray(cached.positions)) {
+                setPositions(prev => (prev.length > 0 ? prev : cached.positions));
+              }
+              if (Array.isArray(cached.openOrders)) {
+                setOpenOrders(prev => (prev.length > 0 ? prev : cached.openOrders));
+              }
+              setLoaded(true);
+            }
+          }
+        } catch { /* ignore */ }
+      }
     }
   }, []);
 
@@ -206,7 +241,8 @@ function useFuturesStreamInternal() {
     }));
   }, [dispatch, liveAccount, positions, openOrders, wsConnected, apiWeight, dailyPnl, error]);
 
-  // ─── Live mark prices via Binance public WebSocket (0 API weight!) ────────
+  // ─── Live mark prices via Binance Futures public WebSocket (0 API weight!) ─
+  // Streams exact 24/7 mark prices for ALL crypto, US stocks, and commodities.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (positions.length === 0) {
@@ -223,6 +259,12 @@ function useFuturesStreamInternal() {
 
     const connect = () => {
       if (stopped) return;
+      clearTimeout(reconnectTimer);
+      if (ws) {
+        try { ws.close(1000); } catch { /* noop */ }
+      }
+
+      let gotMessage = false;
       try {
         ws = new WebSocket(`${WS_URL}/ws/!markPrice@arr@1s`);
         wsRef.current = ws;
@@ -231,10 +273,6 @@ function useFuturesStreamInternal() {
         reconnectTimer = setTimeout(connect, 3000);
         return;
       }
-
-      ws.onopen = () => {
-        if (!stopped) setWsConnected(true);
-      };
 
       ws.onmessage = (event) => {
         if (stopped) return;
@@ -245,6 +283,10 @@ function useFuturesStreamInternal() {
           return;
         }
         if (!Array.isArray(list) || list.length === 0) return;
+        if (!gotMessage) {
+          gotMessage = true;
+          setWsConnected(true);
+        }
 
         const priceMap = {};
         for (let i = 0; i < list.length; i += 1) {
@@ -316,13 +358,20 @@ function useFuturesStreamInternal() {
     async function start() {
       if (stopped) return;
       try {
-        const res = await fetch('/api/listenkey?type=futures');
+        const res = await fetch('/api/listenkey?type=futures', { cache: 'no-store' });
         const json = await res.json();
+        if (res.status === 429 || json?.rateLimited) {
+          const waitMs = json?.banUntil
+            ? Math.min(Math.max(15_000, json.banUntil - Date.now()), 60_000)
+            : 60_000;
+          reconnectTimer = setTimeout(start, waitMs);
+          return;
+        }
         listenKey = json.listenKey;
         if (!listenKey) throw new Error('No listenKey');
       } catch (err) {
         console.error('[UserWS] listenKey failed:', err.message);
-        reconnectTimer = setTimeout(start, 5000);
+        reconnectTimer = setTimeout(start, 15_000);
         return;
       }
       if (stopped) return;
